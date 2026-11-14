@@ -244,7 +244,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0   # versionCode is the commit count, so it only ever goes up
+          fetch-depth: 0   # versionCode is 1000 + the commit count, so it only ever goes up
       - name: Prepare slicing engine (pinned)
         run: |
           root="$(engine/fork/android/ci_engine_root.sh "$NOZZLE_ENGINE_CACHE" "$ANDROID_DEPS_PREFIX")"
@@ -258,10 +258,12 @@ jobs:
             echo "::error::No signing key configured - refusing to build and attest an unsigned release."; exit 1
           fi
       - name: Build release APK + Play bundle (AAB) + SBOM
-        # Tag vX.Y.Z sets versionName X.Y.Z; versionCode is the commit count (Play needs it to increase on every upload).
+        # Tag vX.Y.Z sets versionName X.Y.Z. Play needs versionCode to increase on every upload. It is the commit count
+        # plus 1000: this repository started again from one commit, and the legacy repository's releases went up to
+        # versionCode 782 (v0.1.17; no ref there had more than 826 commits), so 1000 keeps every new release above them.
         run: |
           ./gradlew assembleRelease bundleRelease generateSbom --no-daemon \
-            -PnozzleVersionName="${GITHUB_REF_NAME#v}" -PnozzleVersionCode="$(git rev-list --count HEAD)"
+            -PnozzleVersionName="${GITHUB_REF_NAME#v}" -PnozzleVersionCode="$((1000 + $(git rev-list --count HEAD)))"
       - name: Stage release files
         run: |
           mkdir -p release-artifacts
