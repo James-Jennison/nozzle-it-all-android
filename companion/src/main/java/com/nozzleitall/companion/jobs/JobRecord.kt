@@ -1,0 +1,148 @@
+package com.nozzleitall.companion.jobs
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * The job record, the same on the phone as on NIA Desktop (start-safety contract, rule R3). The desktop's
+ * `U1JobJournal.cpp` (`to_json`, `from_json`) is the reference: the names, the types and what makes a record
+ * trustworthy are taken from it, and the files in `src/test/resources/job-records` hold both sides to it.
+ */
+enum class JobState(val wire: String) {
+    UPLOADING("UPLOADING"), VERIFYING("VERIFYING"), STARTING("STARTING"), START_UNCONFIRMED("START_UNCONFIRMED"), HELD("HELD"),
+    PRINTING("PRINTING"), UPLOADED("UPLOADED"), COMPLETED("COMPLETED"), CANCELLED("CANCELLED"), FAILED("FAILED");
+    companion object { fun named(wire: String): JobState? = entries.firstOrNull { it.wire == wire } }
+}
+
+data class Filament(val used: Boolean = false, val name: String = "", val type: String = "", val color: String = "", val grams: Double = 0.0)
+
+/** Where a job came from: the project and plate that were sliced. */
+data class Origin(val fileName: String = "", val project: String = "", val projectSavedAt: Long = 0, val projectChanged: Boolean = false,
+                  val plate: Int = 0, val plateName: String = "", val reprintOf: String = "", val filaments: List<Filament> = emptyList(),
+                  val estimatedTime: String = "")
+
+data class JobEvent(val state: String, val at: Long)
+
+data class Job(
+    val id: String, val printer: String, val sha256: String, val remotePath: String, val startSent: Boolean, val state: JobState,
+    val uploadedSha256: String = "", val sourceSha256: String = "", val message: String = "", val bytes: Long = 0, val start: Boolean = false,
+    val recoveredFromLostAck: Boolean = false, val toolheadMap: List<Int> = emptyList(), val spools: List<Int> = emptyList(),
+    val createdAt: Long = 0, val progress: Double = 0.0,
+    /** The part of the file's filament the printer's history says was fed, 0 to 1; -1 while the printer has not said. */
+    val fedPart: Double = -1.0,
+    /** From the printer's own history, never from this device's clock. 0 while unknown. */
+    val startedAt: Long = 0, val endedAt: Long = 0,
+    /** The person's own verdict: "success", "partial", "failed", or empty while not judged. Apart from [state] (R4). */
+    val assessment: String = "", val origin: Origin = Origin(), val events: List<JobEvent> = emptyList()
+) {
+    /** True while the start may have run and nothing has settled it. Such a job holds its printer (R6). */
+    val unresolved: Boolean get() = startSent && (state == JobState.STARTING || state == JobState.START_UNCONFIRMED || state == JobState.HELD)
+}
+
+private val JOB_ID = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+private val SHA256 = Regex("[0-9a-fA-F]{64}")
+fun isJobId(s: String): Boolean = JOB_ID.matches(s)
+
+/** Thrown inside [jobFromJson] for a field that is there with the wrong kind of value. */
+private class Untrusted : Exception()
+
+private fun JSONObject.text(key: String): String = get(key) as? String ?: throw Untrusted()
+private fun JSONObject.textOr(key: String, default: String): String = if (!has(key)) default else text(key)
+private fun JSONObject.flag(key: String): Boolean = get(key) as? Boolean ?: throw Untrusted()
+private fun JSONObject.flagOr(key: String, default: Boolean): Boolean = if (!has(key)) default else flag(key)
+private fun JSONObject.number(key: String): Number = (get(key) as? Number)?.takeIf { it.toDouble().isFinite() } ?: throw Untrusted()
+private fun JSONObject.longOr(key: String, default: Long): Long = if (!has(key)) default else number(key).toLong()
+private fun JSONObject.doubleOr(key: String, default: Double): Double = if (!has(key)) default else number(key).toDouble()
+private fun JSONObject.intsOr(key: String): List<Int> {
+    if (!has(key)) return emptyList()
+    val a = get(key) as? JSONArray ?: throw Untrusted()
+    return (0 until a.length()).map { ((a.get(it) as? Number) ?: throw Untrusted()).toInt() }
+}
+
+private fun originOf(any: Any?): Origin {
+    val o = any as? JSONObject ?: return Origin()
+    val list = o.opt("filaments") as? JSONArray
+    val filaments = if (list == null) emptyList() else (0 until list.length()).map { i ->
+        val f = list.get(i) as? JSONObject ?: throw Untrusted()
+        Filament(f.flagOr("used", false), f.textOr("name", ""), f.textOr("type", ""), f.textOr("color", ""), f.doubleOr("grams", 0.0))
+    }
+    return Origin(o.textOr("fileName", ""), o.textOr("project", ""), o.longOr("projectSavedAt", 0), o.flagOr("projectChanged", false),
+        o.longOr("plate", 0).toInt(), o.textOr("plateName", ""), o.textOr("reprintOf", ""), filaments, o.textOr("estimatedTime", ""))
+}
+
+/**
+ * Reads a record. Null for one that cannot be trusted: everything a safety decision reads must be there and well
+ * formed (the job's id, its printer, the file's digest, its name on the printer, whether the start was sent, and a state
+ * this version knows). Such a record is listed as unreadable; it is never repaired or guessed at (R2).
+ */
+fun jobFromJson(text: String): Job? = try {
+    val o = JSONObject(text)
+    val state = JobState.named(o.text("state"))
+    val job = Job(o.text("jobId"), o.text("printer"), o.text("sha256"), o.text("remotePath"), o.flag("startSent"), state ?: JobState.FAILED,
+        o.textOr("uploadedSha256", ""), o.textOr("sourceSha256", ""), o.textOr("message", ""),
+        o.longOr("bytes", 0).also { if (it < 0) throw Untrusted() }, o.flagOr("start", false), o.flagOr("recoveredFromLostAck", false),
+        o.intsOr("toolheadMap"), o.intsOr("spools"), o.longOr("createdAt", 0), o.doubleOr("progress", 0.0),
+        (o.opt("fedPart") as? Number)?.toDouble() ?: -1.0, o.longOr("startedAt", 0), o.longOr("endedAt", 0), o.textOr("assessment", ""),
+        if (o.has("origin")) originOf(o.get("origin")) else Origin(),
+        if (!o.has("events")) emptyList() else (o.get("events") as? JSONArray ?: throw Untrusted()).let { a ->
+            (0 until a.length()).map { i -> (a.get(i) as? JSONObject ?: throw Untrusted()).let { e -> JobEvent(e.textOr("state", ""), e.longOr("at", 0)) } }
+        })
+    if (state == null || !isJobId(job.id) || job.printer.isEmpty() || job.remotePath.isEmpty() || !SHA256.matches(job.sha256)) null else job
+} catch (e: Exception) { null }
+
+fun jobToJson(job: Job): JSONObject = JSONObject()
+    .put("format", 1).put("jobId", job.id).put("printer", job.printer).put("sha256", job.sha256).put("uploadedSha256", job.uploadedSha256)
+    .put("sourceSha256", job.sourceSha256).put("remotePath", job.remotePath).put("message", job.message).put("bytes", job.bytes)
+    .put("start", job.start).put("startSent", job.startSent).put("recoveredFromLostAck", job.recoveredFromLostAck).put("state", job.state.wire)
+    .put("toolheadMap", JSONArray(job.toolheadMap)).put("spools", JSONArray(job.spools)).put("createdAt", job.createdAt)
+    .put("progress", job.progress).put("fedPart", job.fedPart).put("startedAt", job.startedAt).put("endedAt", job.endedAt)
+    .put("assessment", job.assessment)
+    .put("origin", JSONObject().put("fileName", job.origin.fileName).put("project", job.origin.project).put("projectSavedAt", job.origin.projectSavedAt)
+        .put("projectChanged", job.origin.projectChanged).put("plate", job.origin.plate).put("plateName", job.origin.plateName)
+        .put("reprintOf", job.origin.reprintOf).put("estimatedTime", job.origin.estimatedTime)
+        .put("filaments", JSONArray(job.origin.filaments.map { JSONObject().put("used", it.used).put("name", it.name).put("type", it.type).put("color", it.color).put("grams", it.grams) })))
+    .put("events", JSONArray(job.events.map { JSONObject().put("state", it.state).put("at", it.at) }))
+
+/** A printer's address reduced to host and port, lower case: the scheme and any path are dropped. */
+fun printerKey(address: String): String {
+    var key = address
+    key.indexOf("://").let { if (it >= 0) key = key.substring(it + 3) }
+    key.indexOf('/').let { if (it >= 0) key = key.substring(0, it) }
+    return key.lowercase()
+}
+
+private fun hostOf(key: String): String {
+    if (key.startsWith("[")) { val close = key.indexOf(']'); return if (close < 0) key else key.substring(0, close + 1) }
+    val colon = key.lastIndexOf(':')
+    return if (colon < 0 || key.indexOf(':') != colon) key else key.substring(0, colon)
+}
+private fun portOf(key: String): String { val host = hostOf(key); return if (key.length > host.length + 1) key.substring(host.length + 1) else "" }
+
+/** Whether two addresses are the same printer. Ports 80 and 7125, and no port, are one U1; any other port is its own. */
+fun samePrinter(a: String, b: String): Boolean {
+    val ka = printerKey(a); val kb = printerKey(b)
+    if (ka.isEmpty() || kb.isEmpty()) return false
+    if (ka == kb) return true
+    fun u1(port: String) = port.isEmpty() || port == "80" || port == "7125"
+    return hostOf(ka) == hostOf(kb) && u1(portOf(ka)) && u1(portOf(kb))
+}
+
+/** The file's name on the printer. It carries the digest and the job's id, so no other job can have it. */
+fun remoteName(requested: String, sha256: String, jobId: String): String {
+    val leaf = requested.substringAfterLast('/')
+    val dot = leaf.lastIndexOf('.')
+    val hasExt = dot > 0
+    var ext = if (hasExt) leaf.substring(dot) else ""
+    var base = if (hasExt) leaf.substring(0, dot) else leaf
+    if (ext.isEmpty()) ext = ".gcode"
+    base = base.map { c -> if ((c.code < 128 && c.isLetterOrDigit()) || c == '-' || c == '_' || c == '.' || c == ' ') c else '_' }.joinToString("")
+    if (base.length > 60) base = base.substring(0, 60)
+    if (base.isEmpty()) base = "print"
+    return base + "-" + sha256.take(24) + "-" + jobId.take(8) + ext
+}
+
+/** Whether a file name the printer reports is this job's own file. The printer may report the leaf only. */
+fun isJobFile(job: Job, reported: String): Boolean {
+    if (reported.isEmpty() || job.remotePath.isEmpty()) return false
+    return reported == job.remotePath || reported.substringAfterLast('/') == job.remotePath.substringAfterLast('/')
+}

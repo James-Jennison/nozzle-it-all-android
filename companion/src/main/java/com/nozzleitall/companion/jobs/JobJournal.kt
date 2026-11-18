@@ -1,0 +1,103 @@
+package com.nozzleitall.companion.jobs
+
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.channels.FileChannel
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
+import java.util.UUID
+
+/** Forces a folder's own entry to storage, so that a rename in it survives a power loss. False when it could not. */
+fun interface DirectorySync { fun sync(dir: File): Boolean }
+
+/** The plain way. The phone uses the system call directly (see AndroidDirectorySync), which Android always offers. */
+val channelDirectorySync = DirectorySync { dir ->
+    try { FileChannel.open(dir.toPath(), StandardOpenOption.READ).use { it.force(true) }; true } catch (e: Exception) { false }
+}
+
+class Records(val jobs: List<Job>, val unreadable: List<String>)
+
+/**
+ * The job records, one file per job, in one folder (start-safety contract, rules R1, R2 and R6; the desktop's
+ * `U1JobJournal.cpp` is the reference).
+ *
+ * R1: [save] returns the saved job only when the record has reached storage: written to a file of its own, forced to
+ * storage, renamed over the record, and the folder forced too. On anything else it returns null and the caller must
+ * not take the action the state describes. The record may then be newer on storage than the caller believes; that is
+ * the safe side, since a record that says a start was sent holds the printer.
+ *
+ * One journal object per folder per process, and every call under its lock. Other processes are kept out by the
+ * rule that a single component owns every send (contract section 8, point 6), not by this class.
+ */
+class JobJournal(private val dir: File, private val directorySync: DirectorySync = channelDirectorySync, private val now: () -> Long = System::currentTimeMillis) {
+    private val lock = Any()
+
+    /**
+     * Records [job] as being in [state]. An [event] is a decision or a finding noted in the job's history; a state is
+     * listed when it is entered, not again each time something else is noted.
+     */
+    fun save(job: Job, state: JobState, message: String = "", event: String = ""): Job? = synchronized(lock) {
+        if (!isJobId(job.id)) return null
+        val events = job.events.toMutableList()
+        if (event.isNotEmpty()) events += JobEvent(event, now())
+        if (job.events.isEmpty() || job.state != state || (event.isEmpty() && job.events.last().state != state.wire)) events += JobEvent(state.wire, now())
+        val next = job.copy(state = state, message = message.ifEmpty { job.message }, events = events)
+        if (writeDurably(File(dir, next.id + ".json"), jobToJson(next).toString(2))) next else null
+    }
+
+    /** Re-reads the record before changing it, so that two writers cannot overwrite each other. Null: nothing was written. */
+    fun update(id: String, message: String = "", event: String = "", change: (Job) -> Pair<Job, JobState>?): Job? = synchronized(lock) {
+        if (!isJobId(id)) return null
+        val current = read(File(dir, "$id.json")) ?: return null
+        val (changed, state) = change(current) ?: return current
+        save(changed.copy(events = current.events, state = current.state), state, message, event)
+    }
+
+    fun loadAll(): Records = synchronized(lock) {
+        val jobs = mutableListOf<Job>(); val unreadable = mutableListOf<String>()
+        for (file in dir.listFiles().orEmpty().sortedBy { it.name }) {
+            if (!file.isFile || !file.name.endsWith(".json") || file.name.startsWith(".")) continue
+            val job = read(file)
+            if (job != null && job.id + ".json" == file.name) jobs += job else unreadable += file.name
+        }
+        Records(jobs.sortedBy { it.createdAt }, unreadable)
+    }
+
+    /**
+     * The job that holds [printer], if any: one whose start was recorded as sent and has not been settled. While
+     * there is one, nothing is sent to that printer (R6). A record that cannot be read may be such a job, so
+     * [mayHold] has to be asked as well.
+     */
+    fun unresolved(printer: String): Job? = loadAll().jobs.firstOrNull { it.unresolved && samePrinter(it.printer, printer) }
+
+    /**
+     * Whether a start to [printer] must be refused because of the records: an unresolved job on it, or any record
+     * that cannot be read (it cannot be shown not to be one). The sentence says which.
+     */
+    fun mayHold(printer: String): String? {
+        val records = loadAll()
+        records.jobs.firstOrNull { it.unresolved && samePrinter(it.printer, printer) }?.let {
+            return "An earlier print to this printer (${it.origin.fileName.ifBlank { it.remotePath }}) was started and its outcome is not settled. Settle that one first."
+        }
+        if (records.unreadable.isNotEmpty()) return "A job record on this phone cannot be read (${records.unreadable.first()}), so it cannot be shown that no earlier start is still unsettled. Nothing was sent."
+        return null
+    }
+
+    private fun read(file: File): Job? = try { jobFromJson(file.readText(Charsets.UTF_8)) } catch (e: Exception) { null }
+
+    private fun writeDurably(target: File, text: String): Boolean {
+        val parent = target.parentFile ?: return false
+        if (!parent.isDirectory && !parent.mkdirs()) return false
+        // A name of its own for every write: two writers can never share one.
+        val tmp = File(parent, "." + target.name + "." + UUID.randomUUID() + ".tmp")
+        try {
+            FileOutputStream(tmp).use { out -> out.write(text.toByteArray(Charsets.UTF_8)); out.flush(); out.fd.sync() }
+            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (e: Exception) {
+            tmp.delete()
+            return false
+        }
+        return directorySync.sync(parent)
+    }
+}
