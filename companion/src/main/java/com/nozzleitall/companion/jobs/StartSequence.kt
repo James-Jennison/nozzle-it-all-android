@@ -42,7 +42,8 @@ const val U1_TOOLHEADS = 4
 fun optionsRefusal(options: StartOptions): String? {
     if (options.toolheadMap.size > U1_FILAMENTS) return "The U1 supports at most $U1_FILAMENTS filaments per print."
     options.toolheadMap.forEachIndexed { i, toolhead ->
-        if (toolhead != -1 && toolhead !in 0 until U1_TOOLHEADS) return "Filament ${i + 1} is mapped to toolhead ${toolhead + 1}, but the U1 has toolheads 1-$U1_TOOLHEADS."
+        if (toolhead != -1 && toolhead !in 0 until U1_TOOLHEADS)
+            return "Filament ${i + 1} is mapped to ${if (toolhead >= 0) "toolhead ${toolhead + 1}" else "a toolhead that does not exist"}, but the U1 has toolheads 1-$U1_TOOLHEADS."
     }
     return null
 }
@@ -68,8 +69,8 @@ fun u1StatusOf(answer: String?): JSONObject? = answer?.let { parseStandardJson(i
 
 private fun statsText(status: JSONObject?, key: String): String = status?.optJSONObject("print_stats")?.opt(key) as? String ?: ""
 
-/** One send per printer at a time, within the one process that owns every send. */
-class PrinterLocks {
+/** One send per printer at a time, within the one process that owns every send. Made only by [SendOwner], and by tests. */
+class PrinterLocks internal constructor() {
     private val held = HashSet<String>()
     /** Null when a send to that printer is already under way. Closing gives the printer back. */
     fun tryHold(printer: String): Closeable? {
@@ -101,11 +102,14 @@ fun sha256Hex(file: File): String? = try {
     digest.digest().joinToString("") { "%02x".format(it) }
 } catch (e: Exception) { null }
 
-class StartSequence(
+/** Made only by [SendOwner], and by tests: two of these with two sets of locks could send to one printer at once. */
+class StartSequence internal constructor(
     private val journal: JobJournal,
     private val locks: PrinterLocks,
     private val now: () -> Long = System::currentTimeMillis,
     private val sleep: (Long) -> Unit = { Thread.sleep(it) },
+    /** Milliseconds on a clock that only runs forward, for the two waits. */
+    private val elapsed: () -> Long = { System.nanoTime() / 1_000_000 },
     private val newId: () -> String = { UUID.randomUUID().toString() },
     /** How long the printer is read after an accepted start for this job's file to show as running. */
     private val confirmSeconds: Int = 30,
@@ -122,10 +126,11 @@ class StartSequence(
 
     /**
      * After a launch, and before anything else is sent to this printer: every record that an interrupted send left
-     * behind is settled from the printer's own state. Nothing is sent. Returns the jobs it changed.
+     * behind is settled from the printer's own state. Nothing is sent. Returns the jobs it changed, or null when it
+     * did not run because a send to that printer is under way.
      */
-    fun settle(link: PrinterLink): List<Job> {
-        val hold = locks.tryHold(link.address) ?: return emptyList()
+    fun settle(link: PrinterLink): List<Job>? {
+        val hold = locks.tryHold(link.address) ?: return null
         return hold.use {
             val changed = mutableListOf<Job>()
             for (job in journal.loadAll().jobs.filter { samePrinter(it.printer, link.address) }) {
@@ -150,9 +155,10 @@ class StartSequence(
     private fun status(link: PrinterLink): JSONObject? = u1StatusOf(link.statusText())
 
     /** Binds an unsettled job to the printer's running print when that print is this job's own file. Sends nothing. */
-    private fun reconcile(link: PrinterLink, job: Job): Job {
+    private fun reconcile(link: PrinterLink, job: Job, sawState: (String) -> Unit = {}): Job {
         val status = status(link)
         val state = statsText(status, "state")
+        sawState(state)
         if ((state == "printing" || state == "paused") && isJobFile(job, statsText(status, "filename"))) {
             return journal.update(job.id,
                 "The Start reply was lost. The printer reports it is printing this job's own file, so the job was bound to it without sending the Start again.",
@@ -234,7 +240,9 @@ class StartSequence(
         return when (val outcome = link.start(job.remotePath, request.options)) {
             is StartOutcome.Accepted -> {
                 var seen = "no answer"
-                for (second in 0..confirmSeconds) {
+                // Bounded by the clock, not by a count of reads: a printer that stops answering makes each read slow.
+                val until = elapsed() + confirmSeconds * 1000L
+                while (true) {
                     val now = status(link)
                     val state = statsText(now, "state")
                     if ((state == "printing" || state == "paused") && isJobFile(job, statsText(now, "filename"))) {
@@ -242,7 +250,8 @@ class StartSequence(
                         return SendResult(true, job, "The print has started.")
                     }
                     seen = state.ifEmpty { "no answer" }
-                    if (second < confirmSeconds) sleep(1000)
+                    if (elapsed() >= until) break
+                    sleep(1000)
                 }
                 job = record(job, JobState.HELD, "The printer accepted the Start but did not report this job's file as running (it reported: $seen). The Start was not sent again.")
                 SendResult(false, job, "The printer accepted the Start, but it does not report that it is printing this file, and the Start was not sent again. The printer reports: $seen. Check the printer, then say in the job list whether it started.")
@@ -258,15 +267,43 @@ class StartSequence(
             is StartOutcome.Unknown -> {
                 job = record(job, JobState.START_UNCONFIRMED, "The Start was sent and no reply came back: ${outcome.detail}")
                 var seen = ""
-                for (second in 0..reconcileSeconds) {
-                    val after = reconcile(link, job)
+                val until = elapsed() + reconcileSeconds * 1000L
+                while (true) {
+                    val after = reconcile(link, job) { state -> if (state.isNotEmpty()) seen = state }
                     if (after.state == JobState.PRINTING) return SendResult(true, after, "The print has started. The printer's answer was lost, and the printer shows this file running.")
-                    statsText(status(link), "state").let { if (it.isNotEmpty()) seen = it }
-                    if (second < reconcileSeconds) sleep(1000)
+                    if (elapsed() >= until) break
+                    sleep(1000)
                 }
                 job = record(job, JobState.HELD, "The Start reply was lost and the printer does not show this job. The Start was not sent again.")
                 SendResult(false, job, "The printer did not confirm the Start, and it was not sent again (${outcome.detail}). The printer reports: ${seen.ifEmpty { "no answer" }}. Check the printer, then say in the job list whether it started.")
             }
+        }
+    }
+}
+
+/**
+ * The one owner of every send in this app. There is one per process, the app runs as one process, and nothing else
+ * can make a [StartSequence]: so there is one set of printer locks, and "one send per printer at a time" (R5) holds
+ * for the screens, the background monitor and the widget alike. They ask here and never send themselves.
+ *
+ * The calls block until the job is settled; run them off the main thread.
+ */
+class SendOwner private constructor(private val folder: File, directorySync: DirectorySync) {
+    val journal = JobJournal(folder, directorySync)
+    private val locks = PrinterLocks()
+    private val sequence = StartSequence(journal, locks)
+
+    fun send(link: PrinterLink, request: SendRequest): SendResult = sequence.send(link, request)
+    /** Null when it did not run because a send to that printer is under way. */
+    fun settle(link: PrinterLink): List<Job>? = sequence.settle(link)
+    fun sendingNow(printer: String): Boolean = locks.sendingNow(printer)
+
+    companion object {
+        @Volatile private var only: SendOwner? = null
+        /** The owner, made on first use. Asking for it with another folder is a mistake in the program and fails loudly. */
+        fun get(folder: File, directorySync: DirectorySync): SendOwner = synchronized(this) {
+            only?.let { check(it.folder.absoluteFile == folder.absoluteFile) { "one job journal per app" }; return it }
+            SendOwner(folder, directorySync).also { only = it }
         }
     }
 }

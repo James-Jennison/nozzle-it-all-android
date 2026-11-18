@@ -40,6 +40,10 @@ class StartSequenceOnDeviceTest {
         gcode = File(dir.parentFile, "cube-" + System.nanoTime() + ".gcode").also { it.writeText("; printer_model = Snapmaker U1\n; nozzle_diameter = 0.4,0.4,0.4,0.4\nG28\n" + "G1 X1\n".repeat(200000)) }
     }
 
+    /** What a test made on this phone it takes away again. */
+    @org.junit.After fun tidy() { if (this::dir.isInitialized) { dir.deleteRecursively(); gcode.delete(); extra?.deleteRecursively() } }
+    private var extra: File? = null
+
     @Test fun aFileIsSentCheckedAndStartedOnceFromThisPhone() {
         val journal = journal()
         val result = sequence(journal).send(U1HttpLink(sim, readBackChunk = 256 * 1024), request())
@@ -75,7 +79,8 @@ class StartSequenceOnDeviceTest {
 
     @Test fun aBusyPrinterIsSentNothingFromThisPhone() {
         assertTrue(sequence(journal()).send(U1HttpLink(sim), request()).ok)
-        val other = JobJournal(File(files, "jobs-test-" + System.nanoTime()).also { it.mkdirs() }, androidDirectorySync)
+        extra = File(files, "jobs-test-" + System.nanoTime()).also { it.mkdirs() }
+        val other = JobJournal(extra!!, androidDirectorySync)
         val result = sequence(other).send(U1HttpLink(sim), request())
         assertFalse(result.ok); assertTrue(result.sentence, result.sentence.contains("The printer is printing")); assertTrue(other.loadAll().jobs.isEmpty())
     }

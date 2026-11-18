@@ -109,7 +109,10 @@ class U1HttpLink(
                 http.setRequestProperty("Range", "bytes=$offset-$last")
                 http.setRequestProperty("Accept-Encoding", "identity")
                 val code = http.responseCode
-                val want = if (code == 206) last - offset + 1 else if (code == 200 && offset == 0L) expectedBytes else -1
+                // A 206 has to say it is the range asked for, of a file of the expected length.
+                val range = http.getHeaderField("Content-Range")?.trim()
+                val rightRange = range == "bytes $offset-$last/$expectedBytes" || range == "bytes $offset-$last/*"
+                val want = if (code == 206 && rightRange) last - offset + 1 else if (code == 200 && offset == 0L) expectedBytes else -1
                 val body = if (want < 0) null else http.inputStream.use { readExactlyInto(it, want, digest) }
                 if (body == true) offset += want else ok = false
             } finally { http.disconnect() }
@@ -143,24 +146,37 @@ class U1HttpLink(
         val request = JSONObject().put("jsonrpc", "2.0").put("method", "server.files.start_local_print")
             .put("params", startLocalPrintParams(remoteName, options)).put("id", requestId).toString()
         val hostPort = base.substringAfter("://")
-        val host = if (hostPort.startsWith("[")) hostPort.substring(1, hostPort.indexOf(']')) else hostPort.substringBeforeLast(':', hostPort)
-        val port = (if (hostPort.startsWith("[")) hostPort.substringAfter("]:", "") else hostPort.substringAfterLast(':', "")).toIntOrNull() ?: 80
         // Before the first byte of the request is written the printer cannot have started anything. From then on,
         // anything short of an answer is "unknown" and is settled from the printer's state.
         var writeBegun = false
         var socket: Socket? = null
         try {
+            val uri = java.net.URI(base)
+            val host = uri.host ?: throw java.io.IOException("the printer's address has no host")
+            if (!uri.path.isNullOrEmpty() || uri.query != null) throw java.io.IOException("the printer's address must be a host and a port only")
+            val port = if (uri.port > 0) uri.port else 80
             socket = Socket()
-            socket.connect(InetSocketAddress(host, port), connectMillis)
-            socket.soTimeout = connectMillis
+            socket.connect(InetSocketAddress(host.removePrefix("[").removeSuffix("]"), port), connectMillis)
+            // One deadline for the whole handshake: a printer that takes the connection and then says nothing, or a byte at a time, ends it.
+            val handshakeBy = System.nanoTime() + connectMillis * 1_000_000L
             val out = socket.getOutputStream()
             val input = DataInputStream(socket.getInputStream().buffered())
             val key = Base64.getEncoder().encodeToString(ByteArray(16).also { SecureRandom().nextBytes(it) })
             out.write(("GET /websocket HTTP/1.1\r\nHost: $hostPort\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n\r\n").toByteArray(Charsets.US_ASCII))
             out.flush()
             val head = StringBuilder()
-            while (!head.endsWith("\r\n\r\n")) { if (head.length > 16 * 1024) throw java.io.IOException("the handshake answer is too long"); head.append((input.readUnsignedByte()).toChar()) }
-            if (!head.lineSequence().first().contains(" 101 ")) throw java.io.IOException("the printer refused the websocket: " + head.lineSequence().first())
+            while (!head.endsWith("\r\n\r\n")) {
+                if (head.length > 16 * 1024) throw java.io.IOException("the handshake answer is too long")
+                val left = (handshakeBy - System.nanoTime()) / 1_000_000L
+                if (left <= 0) throw java.net.SocketTimeoutException("the websocket handshake timed out")
+                socket.soTimeout = left.toInt().coerceAtLeast(1)
+                head.append((input.readUnsignedByte()).toChar())
+            }
+            val lines = head.toString().split("\r\n")
+            if (!lines[0].startsWith("HTTP/1.1 101")) throw java.io.IOException("the printer refused the websocket: " + lines[0])
+            val headers = lines.drop(1).mapNotNull { line -> line.indexOf(':').takeIf { it > 0 }?.let { line.substring(0, it).trim().lowercase() to line.substring(it + 1).trim() } }.toMap()
+            val accept = Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-1").digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray(Charsets.US_ASCII)))
+            if (headers["upgrade"]?.lowercase() != "websocket" || headers["sec-websocket-accept"] != accept) throw java.io.IOException("the answer is not a websocket's")
 
             val frame = textFrame(request)
             writeBegun = true
@@ -202,6 +218,8 @@ class U1HttpLink(
             socket.soTimeout = left.toInt().coerceAtLeast(1)
             val b0 = input.readUnsignedByte()
             val b1 = input.readUnsignedByte()
+            // Anything a websocket server may not send ends the wait as "unknown": the request has gone out by now.
+            if (b0 and 0x70 != 0 || (b0 and 0x0F) !in intArrayOf(0, 1, 2, 8, 9, 10)) throw java.io.IOException("the printer sent something that is not a websocket frame")
             var length = (b1 and 0x7F).toLong()
             if (length == 126L) length = input.readUnsignedShort().toLong() else if (length == 127L) length = input.readLong()
             if (length < 0 || length > 32L * 1024 * 1024) throw java.io.IOException("a frame too large to be an answer")
@@ -223,12 +241,12 @@ class U1HttpLink(
                 8 -> throw java.io.EOFException("the printer closed the connection")
                 9 -> { out.write(textFrame("", 10, data)); out.flush(); continue }
                 10 -> continue
-                0 -> {}
-                else -> { kind = opcode; message.reset() }
+                0 -> if (kind == 0) throw java.io.IOException("a continuation with nothing to continue")
+                else -> { if (kind != 0) throw java.io.IOException("a new message inside an unfinished one"); kind = opcode; message.reset() }
             }
             if (message.size() + data.size > 32 * 1024 * 1024) throw java.io.IOException("a message too large to be an answer")
             message.write(data)
-            if (b0 and 0x80 != 0) return if (kind == 1) message.toString("UTF-8") else null
+            if (b0 and 0x80 != 0) return if (kind == 1) message.toString("UTF-8") else null   // the caller reads the next message afresh
         }
     }
 }

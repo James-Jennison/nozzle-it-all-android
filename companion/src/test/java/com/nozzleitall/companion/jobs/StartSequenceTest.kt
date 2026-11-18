@@ -57,7 +57,8 @@ class StartSequenceTest {
     private val journal = JobJournal(dir, { syncOk() })
     private val locks = PrinterLocks()
     private var slept = 0L
-    private fun sequence() = StartSequence(journal, locks, sleep = { slept += it }, confirmSeconds = 3, reconcileSeconds = 4)
+    private var clock = 0L
+    private fun sequence() = StartSequence(journal, locks, sleep = { slept += it; clock += it }, elapsed = { clock }, confirmSeconds = 3, reconcileSeconds = 4)
     private val gcode: File = File(Files.createTempDirectory("prepared").toFile(), "cube.gcode").also {
         it.writeText("G28\nG1 X1\n; printer_model = Snapmaker U1\n; nozzle_diameter = 0.4,0.4,0.4,0.4\n")
     }
@@ -281,8 +282,8 @@ class StartSequenceTest {
             val startsBefore = printer.starts; val uploadsBefore = printer.uploads
             // A new launch: a new owner of sends, the same journal folder, the same printer.
             printer.beforeUpload = {}; printer.beforeReadBack = {}; printer.beforeStart = {}; printer.onStart = { throw AssertionError("${kill.name}: a start was sent again") }
-            val relaunched = StartSequence(JobJournal(dir, { true }), PrinterLocks(), sleep = {}, confirmSeconds = 1, reconcileSeconds = 1)
-            relaunched.settle(printer)
+            val relaunched = StartSequence(JobJournal(dir, { true }), PrinterLocks(), sleep = { clock += it }, elapsed = { clock }, confirmSeconds = 1, reconcileSeconds = 1)
+            assertNotNull(relaunched.settle(printer))
             val job = onDisk().single()
             assertEquals(kill.name, kill.expected, job.state); assertEquals(kill.name, kill.startSentOnRecord, job.startSent)
             assertEquals(kill.name, startsBefore, printer.starts); assertEquals(kill.name, uploadsBefore, printer.uploads)
@@ -302,8 +303,43 @@ class StartSequenceTest {
         val other = FakePrinter("192.168.1.77"); other.onStart = { StartOutcome.Unknown("lost") }
         sequence().send(other, request())
         val before = onDisk().map { it.id to it.state }
-        assertTrue(sequence().settle(printer).isEmpty())
+        assertTrue(sequence().settle(printer)!!.isEmpty())
         assertEquals(before, onDisk().map { it.id to it.state })
         assertEquals(0, printer.starts - 1)
+    }
+
+    @Test fun settlingDoesNotRunWhileASendIsUnderWay() {
+        val printer = FakePrinter()
+        var during: List<Job>? = emptyList()
+        printer.beforeReadBack = { during = sequence().settle(printer) }
+        assertTrue(sequence().send(printer, request()).ok)
+        assertNull("it says it did not run", during)
+        assertEquals(JobState.PRINTING, onDisk().single().state)
+    }
+
+    /** A printer that answers slowly cannot stretch the wait: it ends by the clock. */
+    @Test fun theWaitsEndByTheClock() {
+        val printer = FakePrinter()
+        printer.onStart = { StartOutcome.Unknown("lost") }
+        val slow = StartSequence(journal, locks, sleep = { clock += it }, elapsed = { clock }, confirmSeconds = 3, reconcileSeconds = 4)
+        val base = printer.statusReads
+        // Every status read from now on costs five seconds.
+        val link = object : PrinterLink by printer { override fun statusText(): String? { clock += 5000; return printer.statusText() } }
+        slow.send(link, request())
+        assertTrue("few reads, not one per second: ${printer.statusReads - base}", printer.statusReads - base <= 6)
+        assertEquals(JobState.HELD, onDisk().single().state)
+    }
+
+    @Test fun thereIsOneOwnerOfSendsAndItHasOneJournal() {
+        val folder = Files.createTempDirectory("owner").toFile()
+        val owner = SendOwner.get(folder, { true })
+        assertTrue(owner === SendOwner.get(folder, { true }))
+        try { SendOwner.get(dir, { true }); throw AssertionError("a second journal was allowed") } catch (e: IllegalStateException) {}
+        val printer = FakePrinter()
+        var inner: SendResult? = null
+        printer.beforeUpload = { if (inner == null) inner = SendOwner.get(folder, { true }).send(printer, request()) }
+        assertTrue(owner.send(printer, request()).ok)
+        assertTrue(inner!!.sentence.contains("Another job is already being sent"))
+        assertEquals(1, printer.starts); assertFalse(owner.sendingNow(printer.address))
     }
 }

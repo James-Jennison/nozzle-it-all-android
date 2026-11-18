@@ -61,6 +61,129 @@ class U1HttpLinkTest {
     }
 }
 
+/** The start's websocket against a server that misbehaves in a chosen way. */
+class U1StartSocketTest {
+    /** Serves one connection: reads the upgrade request, then lets [serve] answer. Returns the port. */
+    private fun server(serve: (java.io.InputStream, java.io.OutputStream, String) -> Unit): Int {
+        val listener = java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())
+        thread(isDaemon = true) {
+            listener.use { l -> l.accept().use { s ->
+                val input = s.getInputStream(); val head = StringBuilder()
+                while (!head.endsWith("\r\n\r\n")) { val b = input.read(); if (b < 0) return@thread; head.append(b.toChar()) }
+                val key = head.lines().first { it.startsWith("Sec-WebSocket-Key:") }.substringAfter(":").trim()
+                val accept = java.util.Base64.getEncoder().encodeToString(java.security.MessageDigest.getInstance("SHA-1").digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray()))
+                try { serve(input, s.getOutputStream(), accept) } catch (e: Exception) {}
+            } }
+        }
+        return listener.localPort
+    }
+    private fun upgrade(accept: String) = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n".toByteArray()
+    /** The id of the request the client sent, read from its one (masked) frame. */
+    private fun requestId(input: java.io.InputStream): Int {
+        val d = java.io.DataInputStream(input)
+        d.readUnsignedByte(); var n = d.readUnsignedByte() and 0x7F
+        if (n == 126) n = d.readUnsignedShort()
+        val mask = ByteArray(4).also { d.readFully(it) }; val data = ByteArray(n).also { d.readFully(it) }
+        for (i in data.indices) data[i] = (data[i].toInt() xor mask[i % 4].toInt()).toByte()
+        return JSONObject(String(data)).getInt("id")
+    }
+    private fun frame(first: Int, payload: ByteArray): ByteArray {
+        val out = java.io.ByteArrayOutputStream(); out.write(first)
+        if (payload.size < 126) out.write(payload.size) else { out.write(126); out.write(payload.size shr 8); out.write(payload.size and 0xFF) }
+        out.write(payload); return out.toByteArray()
+    }
+    private fun link(port: Int) = U1HttpLink("http://127.0.0.1:$port", connectMillis = 1500, replyMillis = 1500)
+    private fun reply(id: Int, state: String = "success") = """{"jsonrpc":"2.0","result":{"state":"$state","message":"m"},"id":$id}""".toByteArray()
+
+    @Test fun anAnswerInPiecesWithOtherTrafficAroundItIsRead() {
+        val port = server { input, out, accept ->
+            out.write(upgrade(accept)); val id = requestId(input)
+            out.write(frame(0x81, """{"jsonrpc":"2.0","method":"notify_proc_stat_update","params":[{}]}""".toByteArray()))
+            out.write(frame(0x81, reply(id + 1)))                       // another request's answer
+            out.write(frame(0x82, byteArrayOf(1, 2, 3)))                // a binary message
+            val whole = reply(id)
+            out.write(frame(0x01, whole.copyOfRange(0, 10)))            // our answer, in three pieces, a ping in between
+            out.write(frame(0x89, "p".toByteArray()))
+            out.write(frame(0x00, whole.copyOfRange(10, 20)))
+            out.write(frame(0x80, whole.copyOfRange(20, whole.size))); out.flush(); Thread.sleep(300)
+        }
+        assertEquals(StartOutcome.Accepted, link(port).start("a.gcode", StartOptions()))
+    }
+
+    @Test fun aRefusalIsARefusal() {
+        val port = server { input, out, accept -> out.write(upgrade(accept)); out.write(frame(0x81, reply(requestId(input), "error"))); out.flush(); Thread.sleep(300) }
+        assertEquals(StartOutcome.Rejected("m"), link(port).start("a.gcode", StartOptions()))
+    }
+
+    @Test fun beforeTheRequestIsWrittenEveryFailureIsNotSent() {
+        val wrongAccept = server { _, out, _ -> out.write(upgrade("AAAAAAAAAAAAAAAAAAAAAAAAAAA=")); out.flush(); Thread.sleep(300) }
+        val notAnUpgrade = server { _, out, _ -> out.write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".toByteArray()); out.flush(); Thread.sleep(300) }
+        val looksLike101 = server { _, out, accept -> out.write("HTTP/1.1 404 not 101 here\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: $accept\r\n\r\n".toByteArray()); out.flush(); Thread.sleep(300) }
+        val silent = server { _, _, _ -> Thread.sleep(4000) }
+        val dripping = server { _, out, _ -> for (c in "HTTP/1.1 101 Switching Protocols\r\n") { out.write(c.code); out.flush(); Thread.sleep(400) } }
+        val closes = server { _, _, _ -> }
+        for ((name, port) in listOf("wrong accept" to wrongAccept, "not an upgrade" to notAnUpgrade, "101 only in the text" to looksLike101, "silent" to silent, "dripping" to dripping, "closes" to closes)) {
+            val began = System.nanoTime()
+            val outcome = link(port).start("a.gcode", StartOptions())
+            assertTrue("$name: $outcome", outcome is StartOutcome.NotSent)
+            assertTrue("$name: ended by its deadline", (System.nanoTime() - began) / 1_000_000 < 3500)
+        }
+        assertTrue(U1HttpLink("http://127.0.0.1:1/some/path", connectMillis = 500).start("a.gcode", StartOptions()) is StartOutcome.NotSent)
+    }
+
+    @Test fun afterTheRequestIsWrittenEveryFailureIsUnknown() {
+        val closes = server { input, out, accept -> out.write(upgrade(accept)); out.flush(); requestId(input) }
+        val silent = server { input, out, accept -> out.write(upgrade(accept)); out.flush(); requestId(input); Thread.sleep(4000) }
+        val stalls = server { input, out, accept -> out.write(upgrade(accept)); val id = requestId(input); out.write(frame(0x81, reply(id)).copyOfRange(0, 12)); out.flush(); Thread.sleep(4000) }
+        val reserved = server { input, out, accept -> out.write(upgrade(accept)); val id = requestId(input); out.write(frame(0xC1, reply(id))); out.flush(); Thread.sleep(300) }
+        val orphan = server { input, out, accept -> out.write(upgrade(accept)); val id = requestId(input); out.write(frame(0x80, reply(id))); out.flush(); Thread.sleep(300) }
+        val chatter = server { input, out, accept -> out.write(upgrade(accept)); requestId(input)
+            repeat(40) { out.write(frame(0x81, """{"jsonrpc":"2.0","method":"notify_status_update","params":[{}]}""".toByteArray())); out.flush(); Thread.sleep(100) } }
+        for ((name, port) in listOf("closes" to closes, "silent" to silent, "stalls inside the answer" to stalls, "reserved bits" to reserved, "continuation of nothing" to orphan, "talks but never answers" to chatter)) {
+            val began = System.nanoTime()
+            val outcome = link(port).start("a.gcode", StartOptions())
+            assertTrue("$name: $outcome", outcome is StartOutcome.Unknown)
+            assertTrue("$name: ended by its deadline", (System.nanoTime() - began) / 1_000_000 < 3500)
+        }
+    }
+}
+
+/** The read-back against a server that answers with the wrong piece. */
+class U1ReadBackTest {
+    private fun server(answer: (String) -> ByteArray): Int {
+        val listener = java.net.ServerSocket(0, 8, java.net.InetAddress.getLoopbackAddress())
+        thread(isDaemon = true) { listener.use { l -> repeat(8) { try { l.accept().use { s ->
+            val input = s.getInputStream(); val head = StringBuilder()
+            while (!head.endsWith("\r\n\r\n")) { val b = input.read(); if (b < 0) break; head.append(b.toChar()) }
+            s.getOutputStream().write(answer(head.toString())); s.getOutputStream().flush()
+        } } catch (e: Exception) {} } } }
+        return listener.localPort
+    }
+    private val content = ByteArray(1000) { (it % 251).toByte() }
+    private val digest = java.security.MessageDigest.getInstance("SHA-256").digest(content).joinToString("") { "%02x".format(it) }
+    private fun http(status: String, headers: String, body: ByteArray) = ("HTTP/1.1 $status\r\nContent-Length: ${body.size}\r\nConnection: close\r\n$headers\r\n").toByteArray() + body
+    private fun range(request: String): Pair<Int, Int> = Regex("Range: bytes=(\\d+)-(\\d+)").find(request)!!.let { it.groupValues[1].toInt() to it.groupValues[2].toInt() }
+    private fun read(port: Int, expected: Long = 1000) = U1HttpLink("http://127.0.0.1:$port", readBackChunk = 400).readBackSha256("a.gcode", expected)
+
+    @Test fun theFileIsReadBackPieceByPiece() {
+        val honest = server { request -> val (a, b) = range(request); http("206 Partial Content", "Content-Range: bytes $a-$b/1000\r\n", content.copyOfRange(a, b + 1)) }
+        assertEquals(digest, read(honest))
+        val whole = server { http("200 OK", "", content) }
+        assertEquals("a server that ignores ranges, at exactly the expected length", digest, read(whole))
+    }
+
+    @Test fun aPieceThatIsNotThePieceAskedForIsNotTheFile() {
+        val alwaysFirst = server { request -> val (a, b) = range(request); http("206 Partial Content", "Content-Range: bytes 0-${b - a}/1000\r\n", content.copyOfRange(0, b - a + 1)) }
+        val noRange = server { request -> val (a, b) = range(request); http("206 Partial Content", "", content.copyOfRange(a, b + 1)) }
+        val longerFile = server { request -> val (a, b) = range(request); http("206 Partial Content", "Content-Range: bytes $a-$b/1001\r\n", content.copyOfRange(a, b + 1)) }
+        val tooMuch = server { http("200 OK", "", content + byteArrayOf(1)) }
+        val tooLittle = server { http("200 OK", "", content.copyOfRange(0, 999)) }
+        val missing = server { http("404 Not Found", "", ByteArray(0)) }
+        for ((name, port) in listOf("always the first piece" to alwaysFirst, "no Content-Range" to noRange, "a longer file" to longerFile, "one byte more" to tooMuch, "one byte less" to tooLittle, "missing" to missing))
+            assertNull(name, read(port))
+    }
+}
+
 /**
  * The whole sequence over the real network code against the U1 simulator (bridge/sim/u1sim.py), with the simulator's
  * faults. Runs only where U1SIM_URL names a running simulator; never against a real printer.
