@@ -103,8 +103,16 @@ internal fun isPlainNumber(text: String): Boolean {
  * Reads the facts from the file's bytes. Lines are taken byte for byte, as the desktop takes them, so a file in any
  * encoding gives the same commands on both sides.
  */
-fun readGcodeFacts(bytes: ByteArray): GcodeFacts {
-    val text = String(bytes, Charsets.ISO_8859_1)
+fun readGcodeFacts(bytes: ByteArray): GcodeFacts = readGcodeFacts(bytes.inputStream())
+
+/** No more of one line than this is looked at. Every fact stands at the beginning of its line. */
+const val MAX_LINE_BYTES = 64 * 1024
+
+/**
+ * The same from a stream, so that a file of any size is read without being held in memory. The stream is read to its
+ * end and not closed.
+ */
+fun readGcodeFacts(input: java.io.InputStream): GcodeFacts {
     fun utf8(piece: String) = String(piece.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8)
     var model = ""
     var nozzles = emptyList<Double>()
@@ -112,20 +120,42 @@ fun readGcodeFacts(bytes: ByteArray): GcodeFacts {
     val commands = sortedSetOf<String>()
     var complete = true
     val ends = charArrayOf(' ', '\t', ';', '\r')
-    for (line in text.split('\n')) {
+    val source = if (input is java.io.BufferedInputStream) input else java.io.BufferedInputStream(input, 256 * 1024)
+    val kept = java.io.ByteArrayOutputStream(256)
+    var ended = false
+    while (!ended) {
+        // One line: its bytes up to the line end, of which no more than MAX_LINE_BYTES are kept.
+        kept.reset()
+        var cut = false
+        var any = false
+        while (true) {
+            val b = source.read()
+            if (b < 0) { ended = true; break }
+            any = true
+            if (b == '\n'.code) break
+            if (kept.size() < MAX_LINE_BYTES) kept.write(b) else cut = true
+        }
+        if (ended && !any) break
+        val line = kept.toString("ISO-8859-1")
         if (line.isEmpty() || line[0] != ';') {
             val first = line.indexOfFirst { it != ' ' && it != '\t' }
-            if (first < 0 || line[first] == ';') continue
+            if (first < 0) { if (cut) complete = false; continue }
+            if (line[first] == ';') continue
             if (commands.size >= MAX_COMMANDS) { complete = false; continue }
             var from = first
             var end = line.indexOfAny(ends, from)
+            // A command longer than what is kept of a line is not a command that can be named.
+            if (cut && end < 0) { complete = false; continue }
             var command = if (end < 0) line.substring(from) else line.substring(from, end)
             // A line number ("N12 G1 ...") stands before the command.
             if (command.length > 1 && (command[0] == 'N' || command[0] == 'n') && command.drop(1).all { it in '0'..'9' }) {
                 if (end < 0) continue
-                from = (end until line.length).firstOrNull { line[it] != ' ' && line[it] != '\t' } ?: continue
+                val next = (end until line.length).firstOrNull { line[it] != ' ' && line[it] != '\t' }
+                if (next == null) { if (cut) complete = false; continue }
+                from = next
                 if (line[from] == ';' || line[from] == '\r') continue
                 end = line.indexOfAny(ends, from)
+                if (cut && end < 0) { complete = false; continue }
                 command = if (end < 0) line.substring(from) else line.substring(from, end)
             }
             commands.add(utf8(asciiUpper(command)))
@@ -136,7 +166,7 @@ fun readGcodeFacts(bytes: ByteArray): GcodeFacts {
         else if (line.startsWith("; nozzle_diameter = ")) {
             val parts = line.substring(20).split(',')
             nozzles = parts.mapNotNull { leadingNumber(it) }
-            plain = parts.all { isPlainNumber(it) }
+            plain = !cut && parts.all { isPlainNumber(it) }
         }
     }
     return GcodeFacts(model, nozzles, commands, complete, plain)

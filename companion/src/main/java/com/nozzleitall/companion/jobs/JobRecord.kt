@@ -114,7 +114,7 @@ fun printerKey(address: String): String {
     return key.lowercase()
 }
 
-private fun hostOf(key: String): String {
+internal fun hostOf(key: String): String {
     if (key.startsWith("[")) { val close = key.indexOf(']'); return if (close < 0) key else key.substring(0, close + 1) }
     val colon = key.lastIndexOf(':')
     return if (colon < 0 || key.indexOf(':') != colon) key else key.substring(0, colon)
