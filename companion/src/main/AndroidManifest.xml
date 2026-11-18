@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+ <uses-permission android:name="android.permission.INTERNET" />
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+ <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+ <!-- Printers on a home network speak plain HTTP. The printer clients accept http:// only for local and Tailscale
+      addresses (Moonraker.parseAddress); anything else must be https://. The platform flag below cannot be narrowed to
+      those ranges (a network security configuration lists names, not address ranges), so the limit is kept by the clients,
+      which are the only code in the app that opens a connection. Saved printers hold credentials, so no backup. -->
+ <application android:label="@string/app_name" android:icon="@drawable/ic_launcher" android:theme="@style/Theme.Companion"
+  android:allowBackup="false" android:usesCleartextTraffic="true" android:supportsRtl="true">
+  <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
+   <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
+  </activity>
+  <service android:name=".MonitorService" android:exported="false" android:foregroundServiceType="specialUse">
+   <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+    android:value="Tells the person when a print on one of their own saved printers starts, pauses, finishes, fails or stops answering while the app is not on screen. Off until they turn it on. It only reads the printers on their own network." />
+  </service>
+ </application>
+</manifest>

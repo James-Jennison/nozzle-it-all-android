@@ -1,0 +1,287 @@
+package com.nozzleitall.companion
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import net.jamesjennison.klippercompanion.PrinterKind
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        // The person turned background watching on earlier: it runs again whenever the app is opened.
+        if (MonitorService.wanted(this) && MonitorService.canNotify(this)) try { MonitorService.set(this, true) } catch (_: Exception) { }
+        setContent { CompanionTheme { CompanionApp() } }
+    }
+}
+
+private val Violet = Color(0xFF8B5CF6)
+
+@Composable
+fun CompanionTheme(content: @Composable () -> Unit) {
+    val colors = if (isSystemInDarkTheme()) darkColorScheme(primary = Color(0xFFB79CFF)) else lightColorScheme(primary = Color(0xFF6D3FE0))
+    MaterialTheme(colorScheme = colors, content = content)
+}
+
+@Composable
+fun CompanionApp(model: PrintersViewModel = viewModel()) {
+    val state by model.state.collectAsStateWithLifecycle()
+    val owner = LocalLifecycleOwner.current
+    // Printers are read only while the app is on screen. Watching in the background is the monitor's job, a later step.
+    LaunchedEffect(model, owner) { owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { model.watch() } }
+    var adding by rememberSaveable { mutableStateOf(false) }
+    var openId by rememberSaveable { mutableStateOf<String?>(null) }
+    val open = state.printers.firstOrNull { it.id == openId }
+    state.notice?.let { notice ->
+        AlertDialog(onDismissRequest = model::clearNotice, confirmButton = { TextButton(onClick = model::clearNotice) { Text("OK") } }, text = { Text(notice) })
+    }
+    when {
+        adding -> { BackHandler { adding = false }; AddPrinterScreen(onDone = { adding = false }, add = model::add) }
+        open != null -> { BackHandler { openId = null }; PrinterScreen(open, state.readings[open.id], state.busy[open.id], model, back = { openId = null }, remove = { model.remove(open.id); openId = null }) }
+        else -> PrintersScreen(state, add = { adding = true }, open = { openId = it }, startNewList = model::startNewList)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Page(title: String, back: (() -> Unit)? = null, content: @Composable () -> Unit) {
+    Scaffold(topBar = { TopAppBar(title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        navigationIcon = { if (back != null) TextButton(onClick = back) { Text("Back") } }) }) { inner ->
+        Column(Modifier.padding(inner).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { content() }
+    }
+}
+
+@Composable
+private fun PrintersScreen(state: UiState, add: () -> Unit, open: (String) -> Unit, startNewList: () -> Unit) {
+    Page("Printers") {
+        when {
+            !state.loaded -> Text("Reading your saved printers.")
+            state.unreadable != null -> {
+                Text("Your saved printers could not be read.", style = MaterialTheme.typography.titleMedium)
+                Text("Nothing was changed. The reason given: ${state.unreadable}")
+                Text("You can start a new list. The old file is kept on this phone under another name, not deleted.")
+                Button(onClick = startNewList) { Text("Start a new list") }
+            }
+            state.printers.isEmpty() -> {
+                Text("No printers yet", style = MaterialTheme.typography.titleMedium)
+                Text("Add a printer on your home network to see what it is doing. This app does not slice: prepare prints in Nozzle It All Desktop.")
+                Button(onClick = add, modifier = Modifier.testTag("add-first")) { Text("Add a printer") }
+            }
+            else -> {
+                for (p in state.printers) Tile(p, tileOf(state.readings[p.id]), onClick = { open(p.id) })
+                OutlinedButton(onClick = add, modifier = Modifier.testTag("add-another")) { Text("Add a printer") }
+                WatchSwitch()
+            }
+        }
+    }
+}
+
+@Composable
+private fun toneColor(tone: Tone) = when (tone) {
+    Tone.PROBLEM -> MaterialTheme.colorScheme.error
+    Tone.ACTIVE -> MaterialTheme.colorScheme.primary
+    Tone.QUIET -> MaterialTheme.colorScheme.onSurfaceVariant
+}
+
+@Composable
+private fun Tile(printer: SavedPrinter, view: TileView, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(20.dp)
+    Surface(shape = shape, tonalElevation = if (view.tone == Tone.ACTIVE) 4.dp else 1.dp,
+        modifier = Modifier.fillMaxWidth().clip(shape).clickable(onClickLabel = "Open ${printer.label}", onClick = onClick).testTag("printer-tile:${printer.id}")) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { TileBody(printer.label, view) }
+    }
+}
+
+@Composable
+private fun TileBody(label: String, view: TileView) {
+    Text(label, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.size(8.dp).background(toneColor(view.tone), CircleShape))
+        Text(view.state, style = MaterialTheme.typography.labelLarge, color = toneColor(view.tone))
+    }
+    Text(view.detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
+    view.percent?.let { percent ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.weight(1f).clip(CircleShape).semantics { contentDescription = "$percent percent printed" })
+            Text("$percent%", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+    if (view.nozzle != null || view.bed != null) Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        view.nozzle?.let { Text("Nozzle $it", style = MaterialTheme.typography.bodySmall) }
+        view.bed?.let { Text("Bed $it", style = MaterialTheme.typography.bodySmall) }
+    }
+}
+
+@Composable
+private fun WatchSwitch() {
+    val context = LocalContext.current
+    var on by remember { mutableStateOf(MonitorService.wanted(context) && MonitorService.canNotify(context)) }
+    var refused by rememberSaveable { mutableStateOf(false) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) { MonitorService.set(context, true); on = true } else refused = true
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text("Tell me about my prints", style = MaterialTheme.typography.titleSmall)
+            Text(if (refused) "Notifications are turned off for this app in the phone's settings." else "Keeps watching while the app is closed: started, paused, finished, cancelled, failed, stopped answering.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = on, modifier = Modifier.testTag("watch-switch"), onCheckedChange = { want ->
+            refused = false
+            if (!want) { MonitorService.set(context, false); on = false }
+            else if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) ask.launch(Manifest.permission.POST_NOTIFICATIONS)
+            else { MonitorService.set(context, true); on = true }
+        })
+    }
+}
+
+@Composable
+private fun CameraView(printer: SavedPrinter, model: PrintersViewModel) {
+    var frame by remember(printer.id) { mutableStateOf<ByteArray?>(null) }
+    var problem by remember(printer.id) { mutableStateOf<String?>(null) }
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(printer, owner) { owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { model.camera(printer) { bytes, why -> if (bytes != null) frame = bytes; problem = why } } }
+    val bitmap = remember(frame) { frame?.let { try { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } catch (e: Exception) { null } } }
+    Surface(shape = RoundedCornerShape(20.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+        when {
+            problem != null -> Text("Camera: $problem", Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall)
+            bitmap != null -> Image(bitmap, contentDescription = "Camera picture from ${printer.label}", contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxWidth().aspectRatio(bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1)).testTag("camera"))
+            else -> Text("Camera: waiting for a picture.", Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun PrinterScreen(printer: SavedPrinter, reading: Reading?, busy: Control?, model: PrintersViewModel, back: () -> Unit, remove: () -> Unit) {
+    var confirming by rememberSaveable { mutableStateOf(false) }
+    var asking by rememberSaveable { mutableStateOf<Control?>(null) }
+    // The reading the buttons are shown for. Resume is only sent for exactly this print.
+    val shown = reading?.snapshot?.takeIf { reading.error == null }
+    var asked by remember { mutableStateOf<net.jamesjennison.klippercompanion.PrinterSnapshot?>(null) }
+    if (confirming) AlertDialog(onDismissRequest = { confirming = false },
+        title = { Text("Remove ${printer.label}?") },
+        text = { Text("This removes the printer and its saved key from this phone. Nothing is sent to the printer.") },
+        confirmButton = { TextButton(onClick = { confirming = false; remove() }) { Text("Remove") } },
+        dismissButton = { TextButton(onClick = { confirming = false }) { Text("Keep") } })
+    asking?.let { control ->
+        AlertDialog(onDismissRequest = { asking = null },
+            title = { Text(if (control == Control.STOP) "Stop this print?" else "Emergency stop?") },
+            text = { Text(if (control == Control.STOP) "The print on ${printer.label} is cancelled and cannot be continued."
+                else "${printer.label} halts at once: heaters and motors off. It needs a firmware restart before it can be used again.") },
+            confirmButton = { TextButton(onClick = { asking = null; model.control(printer.id, control, asked) }) { Text(control.label) } },
+            dismissButton = { TextButton(onClick = { asking = null }) { Text(if (control == Control.STOP) "Keep printing" else "Cancel") } })
+    }
+    Page(printer.label, back) {
+        Surface(shape = RoundedCornerShape(20.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { TileBody(printer.label, tileOf(reading)) }
+        }
+        val offered = offeredControls(reading)
+        if (offered.any { it != Control.EMERGENCY_STOP }) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (c in offered) when (c) {
+                Control.PAUSE, Control.RESUME -> Button(onClick = { model.control(printer.id, c, shown) }, enabled = busy == null, modifier = Modifier.testTag("control-${c.name}")) { Text(if (busy == c) "Sending" else c.label) }
+                Control.STOP -> OutlinedButton(onClick = { asked = shown; asking = c }, enabled = busy == null, modifier = Modifier.testTag("control-STOP")) { Text(c.label) }
+                Control.EMERGENCY_STOP -> {}
+            }
+        }
+        if (printer.keyUnreadable) Text("This printer's saved key could not be read from the phone's key store, so it is being read without one. If the printer needs its key, remove it here and add it again.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        CameraView(printer, model)
+        Text(printer.address, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (Control.EMERGENCY_STOP in offered) OutlinedButton(onClick = { asked = shown; asking = Control.EMERGENCY_STOP }, enabled = busy == null,
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error), modifier = Modifier.testTag("control-EMERGENCY_STOP")) { Text("Emergency stop") }
+        OutlinedButton(onClick = { confirming = true }, modifier = Modifier.testTag("remove-printer")) { Text("Remove this printer") }
+    }
+}
+
+@Composable
+private fun AddPrinterScreen(onDone: () -> Unit, add: (String, String, PrinterKind, String) -> String?) {
+    var name by rememberSaveable { mutableStateOf("") }
+    var address by rememberSaveable { mutableStateOf("") }
+    var key by rememberSaveable { mutableStateOf("") }
+    var kind by rememberSaveable { mutableStateOf(OFFERED_KINDS.first().first) }
+    var problem by rememberSaveable { mutableStateOf<String?>(null) }
+    Page("Add a printer", back = onDone) {
+        Text("Kind of printer", style = MaterialTheme.typography.labelLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((k, label) in OFFERED_KINDS) FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(label) })
+        }
+        OutlinedTextField(address, { address = it; problem = null }, label = { Text("Address") }, singleLine = true, isError = problem != null,
+            supportingText = { Text(problem ?: "For example 192.168.1.50, as shown on the printer's own screen.") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth().testTag("address"))
+        OutlinedTextField(name, { name = it }, label = { Text("Name (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("name"))
+        OutlinedTextField(key, { key = it }, label = { Text("API key (only if the printer asks for one)") }, singleLine = true,
+            visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            supportingText = { Text("Kept encrypted on this phone.") }, modifier = Modifier.fillMaxWidth().testTag("api-key"))
+        Button(onClick = { problem = add(name, address, kind, key); if (problem == null) onDone() }, modifier = Modifier.testTag("save-printer")) { Text("Add") }
+    }
+}
