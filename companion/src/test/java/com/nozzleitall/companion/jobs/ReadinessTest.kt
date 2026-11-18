@@ -4,6 +4,7 @@ import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -79,7 +80,6 @@ class ReadinessTest {
         assertEquals(0.5, leadingNumber("0X.8")!!, 0.0)
         assertEquals(0.0, leadingNumber("0xg")!!, 0.0)          // only the 0 is a number
         assertEquals(null, leadingNumber("1e-320"))             // too small to hold at full precision
-        assertEquals(null, leadingNumber("0x1p-1070"))
         assertEquals(0.4, leadingNumber("0.4e")!!, 0.0)
     }
 
@@ -120,5 +120,30 @@ class ReadinessTest {
         for (text in refused) assertEquals(text.take(40), null, parseStandardJson(text))
         // Android's reader would have taken these and found an idle printer in them.
         assertEquals(null, parseStandardJson("{\"print_stats\":{\"state\":\"standby\"},\"heater_bed\":{\"temperature\":NaN}}"))
+    }
+
+    /** Stricter than the desktop, on purpose: such a line is read by each system's own number reader. */
+    @Test
+    fun `a nozzle line that is not plain numbers is never started from the phone`() {
+        val status = cases("u1-start.json").first().getJSONObject("status")
+        fun facts(line: String) = readGcodeFacts("; printer_model = Snapmaker U1\n; nozzle_diameter = $line\n".toByteArray())
+        for (line in listOf("0.4,0.4", " 0.4 , 0.6\r", "+0.4,-.5,4.,1e0", "0.40")) {
+            assertTrue(line, facts(line).nozzlesPlain)
+        }
+        assertEquals(BlockerKind.None, u1StartBlocker(facts("0.4,0.4"), status, listOf(0, 1), true).kind)
+        for (line in listOf("0x1p-2", "0x1p-1070,0.4", "abc,0.4,0.6", "0.4mm", "0.4e", "nan", "inf", "1e400", "1e-320", "0.4,,0.4", "", "0.4;0.4", "0.4 0.4")) {
+            val f = facts(line)
+            assertFalse(line, f.nozzlesPlain)
+            val refused = u1StartBlocker(f, status, listOf(0, 1), true)
+            assertEquals(line, BlockerKind.FileNotChecked, refused.kind)
+            assertTrue(u1BlockerSentence(refused).contains("nozzles"))
+            // Sending without starting, and a start that maps no filament, compare no nozzle and are not held up.
+            assertEquals(line, BlockerKind.None, u1StartBlocker(f, status, listOf(0, 1), false).kind)
+            assertEquals(line, BlockerKind.None, u1StartBlocker(f, status, listOf(-1), true).kind)
+        }
+        // A file with no nozzle line at all is the person's own G-code, as on the desktop.
+        assertTrue(readGcodeFacts("G28\n".toByteArray()).nozzlesPlain)
+        // The case that showed why: the desktop reads [7.9e-323, 0.4] on Linux, so filament 1 would be compared with another nozzle there.
+        assertEquals(listOf(0.4), facts("0x1p-1070,0.4").nozzles)
     }
 }

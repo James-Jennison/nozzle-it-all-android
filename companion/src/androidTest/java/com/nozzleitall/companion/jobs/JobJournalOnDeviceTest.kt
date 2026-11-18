@@ -45,4 +45,17 @@ class JobJournalOnDeviceTest {
         val d = fresh()
         try { val f = File(d, "file"); f.writeText("x"); assertTrue(!androidDirectorySync.sync(f)) } finally { d.deleteRecursively() }
     }
+
+    /** On this phone's own JSON reader, which is not the one the unit tests run on. */
+    @Test fun aPrintersAnswerIsReadOnThisPhoneAsTheDesktopReadsIt() {
+        // A name written twice: the last one counts, as on the desktop.
+        val twice = parseStandardJson("{\"print_stats\":{\"state\":\"printing\"},\"print_stats\":{\"state\":\"standby\"}}")
+        assertEquals("standby", twice!!.getJSONObject("print_stats").getString("state"))
+        // What this phone's reader would take and the desktop's would not.
+        for (text in listOf("{'print_stats':{'state':'standby'}}", "{\"a\":NaN}", "{\"a\":1} // note", "{a:1}", "{\"a\":1e999}"))
+            assertEquals(text, null, parseStandardJson(text))
+        val status = parseStandardJson("{\"print_stats\":{\"state\":\"standby\"},\"print_task_config\":{\"filament_exist\":[true,1]},\"extruder\":{\"nozzle_diameter\":0.4}}")!!
+        assertEquals(BlockerKind.None, u1StartBlocker(GcodeFacts("Snapmaker U1", listOf(0.4)), status, listOf(0), true).kind)
+        assertEquals(BlockerKind.ToolheadUnknown, u1StartBlocker(GcodeFacts("Snapmaker U1", listOf(0.4)), status, listOf(1), true).kind)
+    }
 }

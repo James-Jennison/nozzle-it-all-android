@@ -27,12 +27,19 @@ shown to the person were copied from the desktop's `U1LanPrintHost.cpp` by hand 
 
 Both make the phone refuse more, never less.
 
-- A sliced nozzle written as `nan` in the file: the desktop reads it and lets the start through, because no
-  comparison with it is ever true. The phone refuses it as a nozzle mismatch. It is not among the shared cases,
-  since JSON cannot write such a number.
+- A nozzle line that holds anything but plain numbers (`0x1p-2`, `0.4mm`, `abc`, `nan`, an empty place, a number
+  too large or too small to hold): the desktop reads what it can, by the system's own number reader, which is
+  not one program across Linux, Windows and macOS (only Linux was run here). Left out values shift the list, so a filament can end up compared with another filament's
+  nozzle. The phone still reads the list as the desktop on Linux does (the shared cases hold that), but it does not
+  start such a file: `FileNotChecked`, detail `nozzle_diameter`. Shown by running the desktop's code: for
+  `0x1p-1070,0.4` Linux reads two nozzles where a reading that drops the first gives one.
 - The printer's answer as text: the phone reads it only when it is JSON as the standard writes it
   (`parseStandardJson`). Android's own reader takes single quotes, comments and `NaN`; the desktop's does not, and
   an answer the desktop cannot read is "no usable status".
+  Checked by running the desktop's own JSON library: it does not read `{"a":1e999}` ("number overflow"), and for a
+  name written twice it keeps the last, as Android's reader does (tried on the Razr; the unit tests' reader
+  refuses such a document, so that one is an on-phone test).
+- An answer nested more than 128 deep: the desktop would read it, the phone does not. No printer answers so.
 
 ## Not the same on both sides, and not covered
 

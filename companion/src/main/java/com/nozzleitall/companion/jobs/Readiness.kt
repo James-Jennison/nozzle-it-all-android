@@ -21,6 +21,12 @@ data class GcodeFacts(
     val commands: Set<String> = emptySet(),
     /** False when the file ran more different commands than are kept. */
     val commandsComplete: Boolean = true,
+    /**
+     * False when the file's nozzle line holds anything but plain numbers ("0.4,0.4"). The desktop reads what it can
+     * of such a line with the system's own number reader; the phone does not start a file it would have to
+     * guess at. Not a desktop fact: the phone's own.
+     */
+    val nozzlesPlain: Boolean = true,
 )
 
 const val MAX_COMMANDS = 4096
@@ -83,6 +89,16 @@ internal fun leadingNumber(text: String): Double? {
     }
 }
 
+private val PLAIN = Regex("""[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?""")
+
+/** A number written in full in everyday decimal form, which every system reads to the same value. */
+internal fun isPlainNumber(text: String): Boolean {
+    val word = trimClassic(text)
+    if (!PLAIN.matches(word)) return false
+    val value = word.toDoubleOrNull() ?: return false
+    return value.isFinite() && (value == 0.0 && word.substringBefore('e').substringBefore('E').none { it in '1'..'9' } || kotlin.math.abs(value) >= java.lang.Double.MIN_NORMAL)
+}
+
 /**
  * Reads the facts from the file's bytes. Lines are taken byte for byte, as the desktop takes them, so a file in any
  * encoding gives the same commands on both sides.
@@ -92,6 +108,7 @@ fun readGcodeFacts(bytes: ByteArray): GcodeFacts {
     fun utf8(piece: String) = String(piece.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8)
     var model = ""
     var nozzles = emptyList<Double>()
+    var plain = true
     val commands = sortedSetOf<String>()
     var complete = true
     val ends = charArrayOf(' ', '\t', ';', '\r')
@@ -116,9 +133,13 @@ fun readGcodeFacts(bytes: ByteArray): GcodeFacts {
         }
         if (line.length < 4) continue
         if (line.startsWith("; printer_model = ")) model = utf8(trimClassic(line.substring(18)))
-        else if (line.startsWith("; nozzle_diameter = ")) nozzles = line.substring(20).split(',').mapNotNull { leadingNumber(it) }
+        else if (line.startsWith("; nozzle_diameter = ")) {
+            val parts = line.substring(20).split(',')
+            nozzles = parts.mapNotNull { leadingNumber(it) }
+            plain = parts.all { isPlainNumber(it) }
+        }
     }
-    return GcodeFacts(model, nozzles, commands, complete)
+    return GcodeFacts(model, nozzles, commands, complete, plain)
 }
 
 /**
@@ -134,6 +155,9 @@ fun u1StartBlocker(facts: GcodeFacts, status: JSONObject?, filamentToToolhead: L
 
     val state = status?.optJSONObject("print_stats")?.opt("state") as? String ?: return Blocker(BlockerKind.PrinterUnreachable)
     if (state != "standby" && state != "complete" && state != "cancelled") return Blocker(BlockerKind.PrinterNotIdle, detail = state)
+
+    // The phone's own refusal, before any nozzle is compared: a nozzle line it cannot read plainly.
+    if (!facts.nozzlesPlain && filamentToToolhead.any { it >= 0 }) return Blocker(BlockerKind.FileNotChecked, detail = "nozzle_diameter")
 
     val loaded: JSONArray? = status.optJSONObject("print_task_config")?.opt("filament_exist") as? JSONArray
     for ((filament, toolhead) in filamentToToolhead.withIndex()) {
@@ -167,7 +191,9 @@ fun u1BlockerSentence(blocker: Blocker): String = when (blocker.kind) {
     BlockerKind.NozzleMismatch -> "Filament ${blocker.filament + 1} was sliced for a ${millimetres(blocker.sliced)} mm nozzle, but toolhead ${blocker.toolhead + 1} has a ${millimetres(blocker.fitted)} mm nozzle."
     // Refusals of a printer fed from lanes. The U1 rules never give them; a sentence all the same, so none can be shown blank.
     BlockerKind.ChangerNotReady, BlockerKind.LaneUnknown, BlockerKind.LaneEmpty -> "The printer's filament changer is not ready, so a print cannot be started now."
-    BlockerKind.FileNotChecked -> "This file could not be checked in full, so it is not sent."
+    BlockerKind.FileNotChecked ->
+        if (blocker.detail == "nozzle_diameter") "This file does not say plainly which nozzles it was sliced for, so it is not started."
+        else "This file could not be checked in full, so it is not sent."
     BlockerKind.RefusedCommand -> "This file runs a command this printer refuses, so it is not sent."
 }
 
