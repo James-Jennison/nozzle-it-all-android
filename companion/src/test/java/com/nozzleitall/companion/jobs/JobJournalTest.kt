@@ -113,4 +113,22 @@ class JobJournalTest {
         assertNull(j.update("44444444-2222-3333-4444-555555555555") { it to it.state })
         assertNull(j.update("../../etc") { it to it.state })
     }
+
+    @Test fun aRecordIsNeverSetAsideThroughALinkToSomewhereElse() {
+        val d = dir(); val j = journal(d); val elsewhere = dir()
+        File(d, "broken.json").writeText("{ not a record")
+        Files.createSymbolicLink(File(d, "unreadable").toPath(), elsewhere.toPath())
+        assertNull(j.setAside("broken.json"))
+        assertTrue(File(d, "broken.json").isFile); assertTrue(elsewhere.listFiles()!!.isEmpty())
+        assertNotNull("it still holds the printers", j.mayHold("192.168.1.50"))
+    }
+
+    @Test fun aFileFarTooLargeToBeARecordIsNotReadAndCanBeSetAside() {
+        val d = dir(); val j = journal(d)
+        java.io.RandomAccessFile(File(d, "huge.json"), "rw").use { it.setLength(MAX_RECORD_BYTES + 1) }
+        assertEquals(listOf("huge.json"), j.loadAll().unreadable)
+        assertNotNull(j.mayHold("192.168.1.50"))
+        assertNotNull(j.setAside("huge.json"))
+        assertNull(j.mayHold("192.168.1.50"))
+    }
 }

@@ -57,16 +57,29 @@ private fun trimClassic(text: String): String {
 }
 
 private val DECIMAL = Regex("""^[+-]?(?:(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|[iI][nN][fF](?:[iI][nN][iI][tT][yY])?|[nN][aA][nN])""")
+private val HEXADECIMAL = Regex("""^([+-]?0[xX])([0-9a-fA-F]+\.?[0-9a-fA-F]*|\.[0-9a-fA-F]+)([pP][+-]?\d+)?""")
 
-/** As std::stod: the number a text begins with, null when it begins with none. Hexadecimal forms are not read. */
+/**
+ * As std::stod: the number a text begins with, null when it begins with none. Like std::stod it reads hexadecimal
+ * forms, and leaves out a number too large to hold or too small to hold at full precision.
+ */
 internal fun leadingNumber(text: String): Double? {
-    val word = DECIMAL.find(text.trimStart { isSpace(it) })?.value ?: return null
+    val from = text.trimStart { isSpace(it) }
+    val hex = HEXADECIMAL.find(from)
+    val (word, mantissa) = when {
+        hex != null -> hex.groupValues[1] + hex.groupValues[2] + hex.groupValues[3].ifEmpty { "p0" } to hex.groupValues[2]
+        else -> (DECIMAL.find(from)?.value ?: return null).let { it to it.substringBefore('e').substringBefore('E') }
+    }
     val lower = word.lowercase()
+    if (hex == null && lower.endsWith("nan")) return Double.NaN
+    if (hex == null && lower.contains("inf")) return if (lower.startsWith("-")) Double.NEGATIVE_INFINITY else Double.POSITIVE_INFINITY
+    val value = word.toDoubleOrNull() ?: return null
+    val written = mantissa.any { it != '0' && it != '.' && it != '+' && it != '-' }
     return when {
-        lower.endsWith("nan") -> Double.NaN
-        lower.contains("inf") -> if (lower.startsWith("-")) Double.NEGATIVE_INFINITY else Double.POSITIVE_INFINITY
-        // std::stod refuses a number too large or too small to hold; such a value is then left out.
-        else -> word.toDoubleOrNull()?.takeIf { it.isFinite() && (it != 0.0 || word.substringBefore('e').substringBefore('E').none { d -> d in '1'..'9' }) }
+        !value.isFinite() -> null                                   // too large
+        value == 0.0 -> if (written) null else value                // too small to hold at all
+        kotlin.math.abs(value) < java.lang.Double.MIN_NORMAL -> null // too small to hold at full precision
+        else -> value
     }
 }
 
@@ -156,4 +169,92 @@ fun u1BlockerSentence(blocker: Blocker): String = when (blocker.kind) {
     BlockerKind.ChangerNotReady, BlockerKind.LaneUnknown, BlockerKind.LaneEmpty -> "The printer's filament changer is not ready, so a print cannot be started now."
     BlockerKind.FileNotChecked -> "This file could not be checked in full, so it is not sent."
     BlockerKind.RefusedCommand -> "This file runs a command this printer refuses, so it is not sent."
+}
+
+/**
+ * A printer's answer read as JSON only when it is JSON as the standard writes it; null otherwise.
+ *
+ * Android's own reader also takes single quotes, comments, words without quotes and NaN. The desktop's reader takes
+ * none of those, and an answer it cannot read is "no usable status", a refusal. The phone must not read more than
+ * the desktop does, so the text is checked first and only then handed to the reader.
+ */
+fun parseStandardJson(text: String): JSONObject? =
+    if (!StandardJson(text).isOneObject()) null else try { JSONObject(text) } catch (e: Exception) { null }
+
+private class StandardJson(private val s: String) {
+    private var i = 0
+    fun isOneObject(): Boolean { ws(); if (i >= s.length || s[i] != '{') return false; if (!value(0)) return false; ws(); return i == s.length }
+    private fun ws() { while (i < s.length && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) ++i }
+    private fun word(w: String): Boolean = if (s.startsWith(w, i)) { i += w.length; true } else false
+    private fun value(depth: Int): Boolean {
+        if (depth > 128 || i >= s.length) return false
+        return when (s[i]) {
+            '{' -> members(depth, '}', keyed = true)
+            '[' -> members(depth, ']', keyed = false)
+            '"' -> string()
+            't' -> word("true")
+            'f' -> word("false")
+            'n' -> word("null")
+            else -> number()
+        }
+    }
+    /** The inside of an object or a list, from its opening bracket to its closing one. */
+    private fun members(depth: Int, close: Char, keyed: Boolean): Boolean {
+        ++i; ws()
+        if (i < s.length && s[i] == close) { ++i; return true }
+        while (true) {
+            ws()
+            if (keyed) {
+                if (!string()) return false
+                ws(); if (i >= s.length || s[i] != ':') return false
+                ++i; ws()
+            }
+            if (!value(depth + 1)) return false
+            ws(); if (i >= s.length) return false
+            if (s[i] == close) { ++i; return true }
+            if (s[i] != ',') return false
+            ++i
+        }
+    }
+    private fun string(): Boolean {
+        if (i >= s.length || s[i] != '"') return false
+        ++i
+        while (i < s.length) {
+            val c = s[i]
+            when {
+                c == '"' -> { ++i; return true }
+                c < ' ' -> return false
+                c == '\\' -> {
+                    if (i + 1 >= s.length) return false
+                    when (s[i + 1]) {
+                        '"', '\\', '/', 'b', 'f', 'n', 'r', 't' -> i += 2
+                        'u' -> { val unit = unit(i) ?: return false
+                            i += 6
+                            if (unit in 0xDC00..0xDFFF) return false
+                            if (unit in 0xD800..0xDBFF) { val low = unit(i) ?: return false; if (low !in 0xDC00..0xDFFF) return false; i += 6 } }
+                        else -> return false
+                    }
+                }
+                else -> ++i
+            }
+        }
+        return false
+    }
+    /** The value of a \uXXXX at [at], null when there is none. */
+    private fun unit(at: Int): Int? {
+        if (at + 6 > s.length || s[at] != '\\' || s[at + 1] != 'u') return null
+        val hex = s.substring(at + 2, at + 6)
+        return if (hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) hex.toInt(16) else null
+    }
+    private fun number(): Boolean {
+        val from = i
+        if (i < s.length && s[i] == '-') ++i
+        if (i >= s.length) return false
+        if (s[i] == '0') ++i else if (s[i] in '1'..'9') { while (i < s.length && s[i] in '0'..'9') ++i } else return false
+        if (i < s.length && s[i] == '.') { ++i; val d = i; while (i < s.length && s[i] in '0'..'9') ++i; if (i == d) return false }
+        if (i < s.length && (s[i] == 'e' || s[i] == 'E')) { ++i; if (i < s.length && (s[i] == '+' || s[i] == '-')) ++i
+            val d = i; while (i < s.length && s[i] in '0'..'9') ++i; if (i == d) return false }
+        // A number too large to hold is an answer the desktop cannot read either.
+        return s.substring(from, i).toDoubleOrNull()?.isFinite() == true
+    }
 }

@@ -1639,6 +1639,551 @@
     "filament": 0,
     "toolhead": 2
    }
+  },
+  {
+   "name": "a print state that is true",
+   "source": "added after review",
+   "facts": {
+    "printer_model": "Snapmaker U1",
+    "nozzles": [
+     0.4,
+     0.4,
+     0.4,
+     0.4
+    ]
+   },
+   "status": {
+    "print_stats": {
+     "state": true,
+     "filename": ""
+    },
+    "print_task_config": {
+     "filament_exist": [
+      true,
+      true,
+      false,
+      true
+     ]
+    },
+    "extruder": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder1": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder2": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder3": {
+     "nozzle_diameter": 0.6
+    }
+   },
+   "map": [
+    0,
+    1,
+    -1,
+    -1
+   ],
+   "start": true,
+   "expect": {
+    "kind": "PrinterUnreachable"
+   }
+  },
+  {
+   "name": "a print state that is null",
+   "source": "added after review",
+   "facts": {
+    "printer_model": "Snapmaker U1",
+    "nozzles": [
+     0.4,
+     0.4,
+     0.4,
+     0.4
+    ]
+   },
+   "status": {
+    "print_stats": {
+     "state": null,
+     "filename": ""
+    },
+    "print_task_config": {
+     "filament_exist": [
+      true,
+      true,
+      false,
+      true
+     ]
+    },
+    "extruder": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder1": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder2": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder3": {
+     "nozzle_diameter": 0.6
+    }
+   },
+   "map": [
+    0,
+    1,
+    -1,
+    -1
+   ],
+   "start": true,
+   "expect": {
+    "kind": "PrinterUnreachable"
+   }
+  },
+  {
+   "name": "a print state that is a list",
+   "source": "added after review",
+   "facts": {
+    "printer_model": "Snapmaker U1",
+    "nozzles": [
+     0.4,
+     0.4,
+     0.4,
+     0.4
+    ]
+   },
+   "status": {
+    "print_stats": {
+     "state": [
+      "standby"
+     ],
+     "filename": ""
+    },
+    "print_task_config": {
+     "filament_exist": [
+      true,
+      true,
+      false,
+      true
+     ]
+    },
+    "extruder": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder1": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder2": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder3": {
+     "nozzle_diameter": 0.6
+    }
+   },
+   "map": [
+    0,
+    1,
+    -1,
+    -1
+   ],
+   "start": true,
+   "expect": {
+    "kind": "PrinterUnreachable"
+   }
+  },
+  {
+   "name": "a print state that is an object",
+   "source": "added after review",
+   "facts": {
+    "printer_model": "Snapmaker U1",
+    "nozzles": [
+     0.4,
+     0.4,
+     0.4,
+     0.4
+    ]
+   },
+   "status": {
+    "print_stats": {
+     "state": {
+      "state": "standby"
+     },
+     "filename": ""
+    },
+    "print_task_config": {
+     "filament_exist": [
+      true,
+      true,
+      false,
+      true
+     ]
+    },
+    "extruder": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder1": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder2": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder3": {
+     "nozzle_diameter": 0.6
+    }
+   },
+   "map": [
+    0,
+    1,
+    -1,
+    -1
+   ],
+   "start": true,
+   "expect": {
+    "kind": "PrinterUnreachable"
+   }
+  },
+  {
+   "name": "a loaded flag that is text",
+   "source": "added after review",
+   "facts": {
+    "printer_model": "Snapmaker U1",
+    "nozzles": [
+     0.4,
+     0.4,
+     0.4,
+     0.4
+    ]
+   },
+   "status": {
+    "print_stats": {
+     "state": "standby",
+     "filename": ""
+    },
+    "print_task_config": {
+     "filament_exist": [
+      "true",
+      true,
+      false,
+      true
+     ]
+    },
+    "extruder": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder1": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder2": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder3": {
+     "nozzle_diameter": 0.6
+    }
+   },
+   "map": [
+    0,
+    1,
+    -1,
+    -1
+   ],
+   "start": true,
+   "expect": {
+    "kind": "ToolheadUnknown",
+    "filament": 0,
+    "toolhead": 0
+   }
+  },
+  {
+   "name": "a loaded flag that is a list",
+   "source": "added after review",
+   "facts": {
+    "printer_model": "Snapmaker U1",
+    "nozzles": [
+     0.4,
+     0.4,
+     0.4,
+     0.4
+    ]
+   },
+   "status": {
+    "print_stats": {
+     "state": "standby",
+     "filename": ""
+    },
+    "print_task_config": {
+     "filament_exist": [
+      true,
+      [
+       true
+      ],
+      false,
+      true
+     ]
+    },
+    "extruder": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder1": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder2": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder3": {
+     "nozzle_diameter": 0.6
+    }
+   },
+   "map": [
+    1
+   ],
+   "start": true,
+   "expect": {
+    "kind": "ToolheadUnknown",
+    "filament": 0,
+    "toolhead": 1
+   }
+  },
+  {
+   "name": "a toolhead with a loaded flag but no extruder reported",
+   "source": "added after review",
+   "facts": {
+    "printer_model": "Snapmaker U1",
+    "nozzles": [
+     0.4,
+     0.4,
+     0.4,
+     0.4
+    ]
+   },
+   "status": {
+    "print_stats": {
+     "state": "standby",
+     "filename": ""
+    },
+    "print_task_config": {
+     "filament_exist": [
+      true,
+      true,
+      false,
+      true,
+      true
+     ]
+    },
+    "extruder": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder1": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder2": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder3": {
+     "nozzle_diameter": 0.6
+    }
+   },
+   "map": [
+    4
+   ],
+   "start": true,
+   "expect": {
+    "kind": "NozzleUnknown",
+    "filament": 0,
+    "toolhead": 4
+   }
+  },
+  {
+   "name": "an empty map: only the print state is asked",
+   "source": "added after review",
+   "facts": {
+    "printer_model": "Snapmaker U1",
+    "nozzles": [
+     0.4,
+     0.4,
+     0.4,
+     0.4
+    ]
+   },
+   "status": {
+    "print_stats": {
+     "state": "standby",
+     "filename": ""
+    },
+    "print_task_config": {
+     "filament_exist": [
+      true,
+      true,
+      false,
+      true
+     ]
+    },
+    "extruder": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder1": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder2": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder3": {
+     "nozzle_diameter": 0.6
+    }
+   },
+   "map": [],
+   "start": true,
+   "expect": {
+    "kind": "None"
+   }
+  },
+  {
+   "name": "an extruder that is not an object",
+   "source": "added after review",
+   "facts": {
+    "printer_model": "Snapmaker U1",
+    "nozzles": [
+     0.4,
+     0.4,
+     0.4,
+     0.4
+    ]
+   },
+   "status": {
+    "print_stats": {
+     "state": "standby",
+     "filename": ""
+    },
+    "print_task_config": {
+     "filament_exist": [
+      true,
+      true,
+      false,
+      true
+     ]
+    },
+    "extruder": 0.4,
+    "extruder1": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder2": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder3": {
+     "nozzle_diameter": 0.6
+    }
+   },
+   "map": [
+    0,
+    1,
+    -1,
+    -1
+   ],
+   "start": true,
+   "expect": {
+    "kind": "NozzleUnknown",
+    "filament": 0,
+    "toolhead": 0
+   }
+  },
+  {
+   "name": "a nozzle that is null",
+   "source": "added after review",
+   "facts": {
+    "printer_model": "Snapmaker U1",
+    "nozzles": [
+     0.4,
+     0.4,
+     0.4,
+     0.4
+    ]
+   },
+   "status": {
+    "print_stats": {
+     "state": "standby",
+     "filename": ""
+    },
+    "print_task_config": {
+     "filament_exist": [
+      true,
+      true,
+      false,
+      true
+     ]
+    },
+    "extruder": {
+     "nozzle_diameter": null
+    },
+    "extruder1": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder2": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder3": {
+     "nozzle_diameter": 0.6
+    }
+   },
+   "map": [
+    0,
+    1,
+    -1,
+    -1
+   ],
+   "start": true,
+   "expect": {
+    "kind": "NozzleUnknown",
+    "filament": 0,
+    "toolhead": 0
+   }
+  },
+  {
+   "name": "a nozzle that is true",
+   "source": "added after review",
+   "facts": {
+    "printer_model": "Snapmaker U1",
+    "nozzles": [
+     0.4,
+     0.4,
+     0.4,
+     0.4
+    ]
+   },
+   "status": {
+    "print_stats": {
+     "state": "standby",
+     "filename": ""
+    },
+    "print_task_config": {
+     "filament_exist": [
+      true,
+      true,
+      false,
+      true
+     ]
+    },
+    "extruder": {
+     "nozzle_diameter": true
+    },
+    "extruder1": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder2": {
+     "nozzle_diameter": 0.4
+    },
+    "extruder3": {
+     "nozzle_diameter": 0.6
+    }
+   },
+   "map": [
+    0,
+    1,
+    -1,
+    -1
+   ],
+   "start": true,
+   "expect": {
+    "kind": "NozzleUnknown",
+    "filament": 0,
+    "toolhead": 0
+   }
   }
  ]
 }

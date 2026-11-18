@@ -4250,6 +4250,44 @@
     "X999"
    ],
    "commands_complete": false
+  },
+  {
+   "name": "hexadecimal numbers are read",
+   "source": "added after review",
+   "text": "; nozzle_diameter = 0x1p-2,0x1,0X.8\n",
+   "printer_model": "",
+   "nozzles": [
+    0.25,
+    1.0,
+    0.5
+   ],
+   "commands": [],
+   "commands_complete": true
+  },
+  {
+   "name": "a number too large or too small to hold is left out",
+   "source": "added after review",
+   "text": "; nozzle_diameter = 1e400,1e-320,1e-400,0.4\n",
+   "printer_model": "",
+   "nozzles": [
+    0.4
+   ],
+   "commands": [],
+   "commands_complete": true
+  },
+  {
+   "name": "signs and half-written exponents",
+   "source": "added after review",
+   "text": "; nozzle_diameter = +0.4,-.5,0.4e,4.\n",
+   "printer_model": "",
+   "nozzles": [
+    0.4,
+    -0.5,
+    0.4,
+    4.0
+   ],
+   "commands": [],
+   "commands_complete": true
   }
  ]
 }

@@ -21,6 +21,9 @@ val channelDirectorySync = DirectorySync { dir ->
 
 class Records(val jobs: List<Job>, val unreadable: List<String>)
 
+/** A job record is a few kilobytes. A file far beyond that is not read into memory; it counts as unreadable. */
+const val MAX_RECORD_BYTES = 4L * 1024 * 1024
+
 /**
  * The job records, one file per job, in one folder (start-safety contract, rules R1, R2 and R6; the desktop's
  * `U1JobJournal.cpp` is the reference).
@@ -109,16 +112,22 @@ class JobJournal(private val dir: File, private val directorySync: DirectorySync
         if (fileName.contains('/') || fileName.contains('\\') || !fileName.endsWith(".json") || fileName.startsWith(".")) return null
         val file = File(dir, fileName)
         if (!file.isFile || Files.isSymbolicLink(file.toPath())) return null
-        val text = try { file.readText(Charsets.UTF_8) } catch (e: Exception) { return null }
-        jobFromJson(text)?.let { if (it.id + ".json" == fileName) return null }
-        val kept = File(dir, "unreadable"); if (!kept.isDirectory && !kept.mkdirs()) return null
+        // A file too large to be a record is not read: it is unreadable as it stands.
+        if (file.length() <= MAX_RECORD_BYTES) {
+            val text = try { file.readText(Charsets.UTF_8) } catch (e: Exception) { return null }
+            jobFromJson(text)?.let { if (it.id + ".json" == fileName) return null }
+        }
+        val kept = File(dir, "unreadable")
+        // The place records are kept in is a real folder inside the journal's own, never a link to somewhere else.
+        if (Files.isSymbolicLink(kept.toPath())) return null
+        if (!kept.isDirectory && !kept.mkdirs()) return null
         val to = File(kept, fileName.removeSuffix(".json") + "." + now() + "." + UUID.randomUUID().toString().take(8) + ".json")
         try { Files.move(file.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE) } catch (e: Exception) { return null }
         directorySync.sync(dir); directorySync.sync(kept)
         to
     }
 
-    private fun read(file: File): Job? = try { jobFromJson(file.readText(Charsets.UTF_8)) } catch (e: Exception) { null }
+    private fun read(file: File): Job? = if (file.length() > MAX_RECORD_BYTES) null else try { jobFromJson(file.readText(Charsets.UTF_8)) } catch (e: Exception) { null }
 
     private fun writeDurably(target: File, text: String): Boolean {
         val parent = target.parentFile ?: return false

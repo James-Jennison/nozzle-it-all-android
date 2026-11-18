@@ -19,7 +19,7 @@ class ReadinessTest {
     @Test
     fun `a start is refused unless the printer shows it is ready for this file`() {
         val all = cases("u1-start.json")
-        assertTrue(all.size >= 36)
+        assertEquals(47, all.size)
         for (case in all) {
             val name = case.getString("name")
             val facts = case.getJSONObject("facts").let { GcodeFacts(it.getString("printer_model"), doubles(it.getJSONArray("nozzles"))) }
@@ -38,7 +38,7 @@ class ReadinessTest {
     @Test
     fun `the prepared file says what it was sliced for and which commands it runs`() {
         val all = cases("gcode-facts.json")
-        assertTrue(all.size >= 13)
+        assertEquals(16, all.size)
         for (case in all) {
             val name = case.getString("name")
             val got = readGcodeFacts(case.getString("text").toByteArray(Charsets.UTF_8))
@@ -71,6 +71,16 @@ class ReadinessTest {
         assertEquals(null, leadingNumber("1e-999"))  // too small: the same
         assertEquals(0.0, leadingNumber("0.000")!!, 0.0)
         assertTrue(leadingNumber("nan")!!.isNaN())
+        assertTrue(leadingNumber("NAN(1)")!!.isNaN())
+        assertEquals(Double.POSITIVE_INFINITY, leadingNumber("Infinity")!!, 0.0)
+        assertEquals(Double.NEGATIVE_INFINITY, leadingNumber("-INF")!!, 0.0)
+        assertEquals(0.25, leadingNumber("0x1p-2")!!, 0.0)      // hexadecimal, as std::stod reads it
+        assertEquals(1.0, leadingNumber("0x1")!!, 0.0)
+        assertEquals(0.5, leadingNumber("0X.8")!!, 0.0)
+        assertEquals(0.0, leadingNumber("0xg")!!, 0.0)          // only the 0 is a number
+        assertEquals(null, leadingNumber("1e-320"))             // too small to hold at full precision
+        assertEquals(null, leadingNumber("0x1p-1070"))
+        assertEquals(0.4, leadingNumber("0.4e")!!, 0.0)
     }
 
     /** The one place the phone is stricter than the desktop, on purpose. */
@@ -89,5 +99,26 @@ class ReadinessTest {
             u1BlockerSentence(Blocker(BlockerKind.NozzleMismatch, filament = 0, toolhead = 3, sliced = 0.4, fitted = 0.6)))
         assertEquals("Toolhead 3 has no filament loaded (needed for filament 2).", u1BlockerSentence(Blocker(BlockerKind.ToolheadEmpty, filament = 1, toolhead = 2)))
         assertTrue(u1BlockerSentence(Blocker(BlockerKind.NozzleMismatch, filament = 0, toolhead = 0, sliced = Double.NaN, fitted = 0.4)).contains("unreadable mm"))
+    }
+
+    @Test
+    fun `a printer's answer is read only when it is standard JSON`() {
+        val good = """ {"result":{"status":{"print_stats":{"state":"standby","n":-1.5e3,"l":[true,false,null,[],{}]},"t":"a\n\u00e9\ud83d\ude00\\"}}} """
+        assertEquals("standby", parseStandardJson(good)!!.getJSONObject("result").getJSONObject("status").getJSONObject("print_stats").getString("state"))
+        val refused = listOf(
+            "", "[]", "null", "\"text\"", "{", "{}x",
+            "{'print_stats':{'state':'standby'}}",              // single quotes
+            "{print_stats:{\"state\":\"standby\"}}",            // a name without quotes
+            "{\"a\":standby}",                                  // a word without quotes
+            "{\"a\":NaN}", "{\"a\":Infinity}", "{\"a\":-Infinity}", // what a Python program writes for such numbers
+            "{\"a\":+1}", "{\"a\":01}", "{\"a\":1.}", "{\"a\":.5}", "{\"a\":0x10}", "{\"a\":1e}", "{\"a\":1e999}",
+            "{\"a\":1,}", "{\"a\":[1,]}", "{\"a\":1;\"b\":2}", "{\"a\"=1}",
+            "{\"a\":1} // note", "/* note */{\"a\":1}", "{\"a\":1}{\"b\":2}",
+            "{\"a\":\"line\nbreak\"}", "{\"a\":\"\\x41\"}", "{\"a\":\"\\ud83d\"}", "{\"a\":\"\\ude00\"}", "{\"a\":\"open}",
+            "{\"a\":" + "[".repeat(200) + "]".repeat(200) + "}",
+        )
+        for (text in refused) assertEquals(text.take(40), null, parseStandardJson(text))
+        // Android's reader would have taken these and found an idle printer in them.
+        assertEquals(null, parseStandardJson("{\"print_stats\":{\"state\":\"standby\"},\"heater_bed\":{\"temperature\":NaN}}"))
     }
 }
