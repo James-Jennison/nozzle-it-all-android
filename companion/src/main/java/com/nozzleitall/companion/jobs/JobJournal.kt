@@ -98,19 +98,24 @@ class JobJournal(private val dir: File, private val directorySync: DirectorySync
     /**
      * The way out when a record cannot be read: it is moved, unchanged, into the folder `unreadable` beside the
      * records, where it no longer holds any printer and can still be looked at. Only ever on the person's own word,
-     * after being told that a print started earlier may be the one it recorded. Returns where it was put, or null.
+     * after being shown what the file says and told that a print started earlier may be the one it recorded.
+     *
+     * Refused (null, nothing moved) for a record that can be read, and for a file whose bytes could not be read at
+     * all: that may pass, and a record must not be set aside because storage hiccuped. Once the file has been moved
+     * the place it went to is returned, whether or not the folders could then be forced to storage: if they could not,
+     * a power loss may bring the record back, and it then holds the printers again, which is the safe side.
      */
     fun setAside(fileName: String): File? = synchronized(lock) {
         if (fileName.contains('/') || fileName.contains('\\') || !fileName.endsWith(".json") || fileName.startsWith(".")) return null
         val file = File(dir, fileName)
-        if (!file.isFile) return null
-        read(file)?.let { if (it.id + ".json" == fileName) return null } // a record that can be read is not set aside
+        if (!file.isFile || Files.isSymbolicLink(file.toPath())) return null
+        val text = try { file.readText(Charsets.UTF_8) } catch (e: Exception) { return null }
+        jobFromJson(text)?.let { if (it.id + ".json" == fileName) return null }
         val kept = File(dir, "unreadable"); if (!kept.isDirectory && !kept.mkdirs()) return null
-        val to = File(kept, fileName.removeSuffix(".json") + "." + now() + ".json")
-        return try {
-            Files.move(file.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE)
-            if (directorySync.sync(dir) && directorySync.sync(kept)) to else null
-        } catch (e: Exception) { null }
+        val to = File(kept, fileName.removeSuffix(".json") + "." + now() + "." + UUID.randomUUID().toString().take(8) + ".json")
+        try { Files.move(file.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE) } catch (e: Exception) { return null }
+        directorySync.sync(dir); directorySync.sync(kept)
+        to
     }
 
     private fun read(file: File): Job? = try { jobFromJson(file.readText(Charsets.UTF_8)) } catch (e: Exception) { null }

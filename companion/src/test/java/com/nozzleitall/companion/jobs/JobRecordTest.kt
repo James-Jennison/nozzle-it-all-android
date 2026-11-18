@@ -73,13 +73,14 @@ class JobRecordTest {
         assertEquals("Cube 20mm _v2_-" + sha.take(24) + "-" + a.take(8) + ".gcode", nameA)
         assertFalse(nameA == remoteName("Cube 20mm (v2).gcode", sha, b))
         assertEquals("print-" + sha.take(24) + "-" + a.take(8) + ".gcode", remoteName("", sha, a))
-        // The desktop works on bytes: each byte of a letter outside ASCII becomes an underscore, and sixty bytes are kept.
-        assertEquals("Caf__ ______-" + sha.take(24) + "-" + a.take(8) + ".gcode", remoteName("Café 日本.gcode", sha, a))
-        assertEquals("a.b-" + sha.take(24) + "-" + a.take(8) + ".gcode", remoteName("dir/a.b.gcode", sha, a))
-        assertEquals(".hidden-" + sha.take(24) + "-" + a.take(8) + ".gcode", remoteName(".hidden", sha, a))
-        assertEquals("..-" + sha.take(24) + "-" + a.take(8) + ".gcode", remoteName("..", sha, a))
-        assertEquals("x".repeat(60) + "-" + sha.take(24) + "-" + a.take(8) + ".3mf", remoteName("x".repeat(80) + ".3mf", sha, a))
-        assertEquals("_".repeat(60) + "-" + sha.take(24) + "-" + a.take(8) + ".gcode", remoteName("é".repeat(40) + ".gcode", sha, a))
+        // What the desktop's own remote_name() gave, compiled unchanged against its Boost 1.84 and run on 17 November 2026.
+        val tail = "-" + sha.take(24) + "-" + a.take(8)
+        for ((name, expected) in listOf(
+            "Café 日本.gcode" to "Caf__ ______$tail.gcode", "dir/a.b.gcode" to "a.b$tail.gcode", ".hidden" to "print$tail.hidden",
+            ".." to "..$tail.gcode", "." to ".$tail.gcode", "a." to "a$tail.", "dir/" to ".$tail.gcode", "noext" to "noext$tail.gcode",
+            "x.tar.gz" to "x.tar$tail.gz", "weird\\name.gcode" to "weird_name$tail.gcode", ".gcode" to "print$tail.gcode",
+            "é".repeat(40) + ".gcode" to "_".repeat(60) + "$tail.gcode", "x".repeat(80) + ".3mf" to "x".repeat(60) + "$tail.3mf"))
+            assertEquals(name, expected, remoteName(name, sha, a))
         val job = Job(a, "192.168.1.50", sha, "folder/$nameA", false, JobState.UPLOADING)
         assertTrue(isJobFile(job, "folder/$nameA")); assertTrue(isJobFile(job, nameA)); assertFalse(isJobFile(job, ""))
         assertFalse(isJobFile(job, remoteName("Cube 20mm (v2).gcode", sha, b)))

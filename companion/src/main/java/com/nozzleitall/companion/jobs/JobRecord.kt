@@ -133,14 +133,15 @@ fun samePrinter(a: String, b: String): Boolean {
 /**
  * The file's name on the printer. It carries the digest and the job's id, so no other job can have it.
  *
- * Made as the desktop makes it, byte for byte: the desktop works on the name's UTF-8 bytes, so a letter outside ASCII
- * becomes one underscore for each of its bytes, and the sixty that are kept are sixty bytes.
+ * Made as the desktop makes it, byte for byte. The desktop takes the name apart with Boost.Filesystem (version 3) and
+ * then works on the name's UTF-8 bytes: a letter outside ASCII becomes one underscore for each of its bytes, the sixty
+ * that are kept are sixty bytes, a name that starts with its only dot is all extension, and a path that ends in a slash
+ * is the name ".". The cases in JobRecordTest are what the desktop's own function gave when run on 17 November 2026.
  */
 fun remoteName(requested: String, sha256: String, jobId: String): String {
-    val leaf = requested.substringAfterLast('/')
+    val leaf = if (requested.endsWith("/")) "." else requested.substringAfterLast('/')
     val dot = leaf.lastIndexOf('.')
-    // As std::filesystem has it: "." and ".." have no extension, and neither has a name that only starts with a dot.
-    val hasExt = dot > 0 && leaf != ".."
+    val hasExt = dot >= 0 && leaf != "." && leaf != ".."
     var ext = if (hasExt) leaf.substring(dot) else ""
     val stem = if (hasExt) leaf.substring(0, dot) else leaf
     if (ext.isEmpty()) ext = ".gcode"

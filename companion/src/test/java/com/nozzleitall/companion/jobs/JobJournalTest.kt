@@ -84,6 +84,19 @@ class JobJournalTest {
         assertNull(j.mayHold("192.168.1.50")); assertTrue(j.loadAll().unreadable.isEmpty()); assertEquals(1, j.loadAll().jobs.size)
     }
 
+    @Test fun onceMovedTheRecordIsReportedMovedEvenIfTheFoldersCouldNotBeForcedToStorage() {
+        val d = dir(); File(d, "22222222-2222-3333-4444-555555555555.json").writeText("junk")
+        val kept = JobJournal(d, DirectorySync { false }, now = { 7 }).setAside("22222222-2222-3333-4444-555555555555.json")
+        assertNotNull(kept); assertEquals("junk", kept!!.readText()); assertTrue(!File(d, "22222222-2222-3333-4444-555555555555.json").exists())
+    }
+
+    @Test fun twoRecordsSetAsideAtTheSameMomentAreBothKept() {
+        val d = dir(); val j = JobJournal(d, channelDirectorySync, now = { 7 })
+        File(d, "22222222-2222-3333-4444-555555555555.json").writeText("one"); val a = j.setAside("22222222-2222-3333-4444-555555555555.json")!!
+        File(d, "22222222-2222-3333-4444-555555555555.json").writeText("two"); val b = j.setAside("22222222-2222-3333-4444-555555555555.json")!!
+        assertEquals("one", a.readText()); assertEquals("two", b.readText())
+    }
+
     @Test fun leftoverWritesAndOtherFilesHoldNothing() {
         val d = dir(); val j = journal(d)
         j.save(job(), JobState.UPLOADING)!!
