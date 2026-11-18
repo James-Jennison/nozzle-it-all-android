@@ -73,6 +73,13 @@ class JobRecordTest {
         assertEquals("Cube 20mm _v2_-" + sha.take(24) + "-" + a.take(8) + ".gcode", nameA)
         assertFalse(nameA == remoteName("Cube 20mm (v2).gcode", sha, b))
         assertEquals("print-" + sha.take(24) + "-" + a.take(8) + ".gcode", remoteName("", sha, a))
+        // The desktop works on bytes: each byte of a letter outside ASCII becomes an underscore, and sixty bytes are kept.
+        assertEquals("Caf__ ______-" + sha.take(24) + "-" + a.take(8) + ".gcode", remoteName("Café 日本.gcode", sha, a))
+        assertEquals("a.b-" + sha.take(24) + "-" + a.take(8) + ".gcode", remoteName("dir/a.b.gcode", sha, a))
+        assertEquals(".hidden-" + sha.take(24) + "-" + a.take(8) + ".gcode", remoteName(".hidden", sha, a))
+        assertEquals("..-" + sha.take(24) + "-" + a.take(8) + ".gcode", remoteName("..", sha, a))
+        assertEquals("x".repeat(60) + "-" + sha.take(24) + "-" + a.take(8) + ".3mf", remoteName("x".repeat(80) + ".3mf", sha, a))
+        assertEquals("_".repeat(60) + "-" + sha.take(24) + "-" + a.take(8) + ".gcode", remoteName("é".repeat(40) + ".gcode", sha, a))
         val job = Job(a, "192.168.1.50", sha, "folder/$nameA", false, JobState.UPLOADING)
         assertTrue(isJobFile(job, "folder/$nameA")); assertTrue(isJobFile(job, nameA)); assertFalse(isJobFile(job, ""))
         assertFalse(isJobFile(job, remoteName("Cube 20mm (v2).gcode", sha, b)))

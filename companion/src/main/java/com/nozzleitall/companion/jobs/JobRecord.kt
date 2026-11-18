@@ -71,7 +71,10 @@ private fun originOf(any: Any?): Origin {
 }
 
 /**
- * Reads a record. Null for one that cannot be trusted: everything a safety decision reads must be there and well
+ * Reads a record, trusting what the desktop's `from_json` trusts, with one difference on the careful side: a record
+ * whose size is a negative number is refused here (the desktop reads it as a very large one). Neither side writes one.
+ *
+ * Null for a record that cannot be trusted: everything a safety decision reads must be there and well
  * formed (the job's id, its printer, the file's digest, its name on the printer, whether the start was sent, and a state
  * this version knows). Such a record is listed as unreadable; it is never repaired or guessed at (R2).
  */
@@ -127,15 +130,27 @@ fun samePrinter(a: String, b: String): Boolean {
     return hostOf(ka) == hostOf(kb) && u1(portOf(ka)) && u1(portOf(kb))
 }
 
-/** The file's name on the printer. It carries the digest and the job's id, so no other job can have it. */
+/**
+ * The file's name on the printer. It carries the digest and the job's id, so no other job can have it.
+ *
+ * Made as the desktop makes it, byte for byte: the desktop works on the name's UTF-8 bytes, so a letter outside ASCII
+ * becomes one underscore for each of its bytes, and the sixty that are kept are sixty bytes.
+ */
 fun remoteName(requested: String, sha256: String, jobId: String): String {
     val leaf = requested.substringAfterLast('/')
     val dot = leaf.lastIndexOf('.')
-    val hasExt = dot > 0
+    // As std::filesystem has it: "." and ".." have no extension, and neither has a name that only starts with a dot.
+    val hasExt = dot > 0 && leaf != ".."
     var ext = if (hasExt) leaf.substring(dot) else ""
-    var base = if (hasExt) leaf.substring(0, dot) else leaf
+    val stem = if (hasExt) leaf.substring(0, dot) else leaf
     if (ext.isEmpty()) ext = ".gcode"
-    base = base.map { c -> if ((c.code < 128 && c.isLetterOrDigit()) || c == '-' || c == '_' || c == '.' || c == ' ') c else '_' }.joinToString("")
+    val kept = StringBuilder()
+    for (byte in stem.toByteArray(Charsets.UTF_8)) {
+        val c = byte.toInt() and 0xFF
+        val plain = c in 0x30..0x39 || c in 0x41..0x5A || c in 0x61..0x7A || c == '-'.code || c == '_'.code || c == '.'.code || c == ' '.code
+        kept.append(if (plain) c.toChar() else '_')
+    }
+    var base = kept.toString()
     if (base.length > 60) base = base.substring(0, 60)
     if (base.isEmpty()) base = "print"
     return base + "-" + sha256.take(24) + "-" + jobId.take(8) + ext

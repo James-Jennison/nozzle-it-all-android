@@ -14,7 +14,7 @@ class JobJournalTest {
     private fun job(id: String = "11111111-2222-3333-4444-555555555555", printer: String = "192.168.1.50") =
         Job(id, printer, sha, remoteName("cube.gcode", sha, id), false, JobState.UPLOADING, bytes = 10, start = true, createdAt = 5)
     private var clock = 1000L
-    private fun journal(d: File, sync: DirectorySync = channelDirectorySync) = JobJournal(d, sync) { clock++ }
+    private fun journal(d: File, sync: DirectorySync = channelDirectorySync) = JobJournal(d, sync, now = { clock++ })
 
     @Test fun aSavedJobReadsBackAsItWasWritten() {
         val d = dir(); val j = journal(d)
@@ -70,6 +70,25 @@ class JobJournalTest {
         assertEquals(listOf("22222222-2222-3333-4444-555555555555.json", "33333333-2222-3333-4444-555555555555.json"), r.unreadable)
         assertNotNull(j.mayHold("192.168.1.50")); assertNotNull(j.mayHold("10.0.0.9"))
         assertEquals("{\"jobId\":", File(d, "22222222-2222-3333-4444-555555555555.json").readText())
+    }
+
+    @Test fun anUnreadableRecordCanBeSetAsideKeptAndThenHoldsNothing() {
+        val d = dir(); val j = journal(d)
+        val good = j.save(job(), JobState.UPLOADING)!!
+        File(d, "22222222-2222-3333-4444-555555555555.json").writeText("{\"jobId\":")
+        assertNotNull(j.mayHold("192.168.1.50"))
+        assertNull("a record that can be read is not set aside", j.setAside(good.id + ".json"))
+        assertNull(j.setAside("../outside.json")); assertNull(j.setAside("missing.json")); assertNull(j.setAside(".hidden.json"))
+        val kept = j.setAside("22222222-2222-3333-4444-555555555555.json")!!
+        assertEquals("{\"jobId\":", kept.readText()); assertEquals("unreadable", kept.parentFile!!.name)
+        assertNull(j.mayHold("192.168.1.50")); assertTrue(j.loadAll().unreadable.isEmpty()); assertEquals(1, j.loadAll().jobs.size)
+    }
+
+    @Test fun leftoverWritesAndOtherFilesHoldNothing() {
+        val d = dir(); val j = journal(d)
+        j.save(job(), JobState.UPLOADING)!!
+        File(d, ".11111111-2222-3333-4444-555555555555.json.abc.tmp").writeText("{"); File(d, "notes.txt").writeText("x"); File(d, "unreadable").mkdirs()
+        assertNull(j.mayHold("192.168.1.50"))
     }
 
     @Test fun updatesReReadTheRecordSoTwoWritersCannotOverwriteEachOther() {

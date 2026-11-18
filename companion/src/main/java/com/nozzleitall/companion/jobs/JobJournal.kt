@@ -11,7 +11,10 @@ import java.util.UUID
 /** Forces a folder's own entry to storage, so that a rename in it survives a power loss. False when it could not. */
 fun interface DirectorySync { fun sync(dir: File): Boolean }
 
-/** The plain way. The phone uses the system call directly (see AndroidDirectorySync), which Android always offers. */
+/**
+ * The plain way, for tests on a computer. The phone must be given androidDirectorySync: there is no default, so that the
+ * wrong one cannot be picked by leaving it out.
+ */
 val channelDirectorySync = DirectorySync { dir ->
     try { FileChannel.open(dir.toPath(), StandardOpenOption.READ).use { it.force(true) }; true } catch (e: Exception) { false }
 }
@@ -30,7 +33,7 @@ class Records(val jobs: List<Job>, val unreadable: List<String>)
  * One journal object per folder per process, and every call under its lock. Other processes are kept out by the
  * rule that a single component owns every send (contract section 8, point 6), not by this class.
  */
-class JobJournal(private val dir: File, private val directorySync: DirectorySync = channelDirectorySync, private val now: () -> Long = System::currentTimeMillis) {
+class JobJournal(private val dir: File, private val directorySync: DirectorySync, private val now: () -> Long = System::currentTimeMillis) {
     private val lock = Any()
 
     /**
@@ -46,7 +49,13 @@ class JobJournal(private val dir: File, private val directorySync: DirectorySync
         if (writeDurably(File(dir, next.id + ".json"), jobToJson(next).toString(2))) next else null
     }
 
-    /** Re-reads the record before changing it, so that two writers cannot overwrite each other. Null: nothing was written. */
+    /**
+     * Re-reads the record before changing it, so that two writers cannot overwrite each other, all under the journal's
+     * lock. [change] is given the record as it is on storage and returns it with fields changed, and the state it is now
+     * in; null from [change] means "leave it", and the record as read is returned without a write. The history and the
+     * state are the journal's to keep: whatever [change] did to `events` or `state` on the job itself is not used.
+     * Null: the record could not be read, or the write failed. Nothing may be sent on a null.
+     */
     fun update(id: String, message: String = "", event: String = "", change: (Job) -> Pair<Job, JobState>?): Job? = synchronized(lock) {
         if (!isJobId(id)) return null
         val current = read(File(dir, "$id.json")) ?: return null
@@ -80,8 +89,28 @@ class JobJournal(private val dir: File, private val directorySync: DirectorySync
         records.jobs.firstOrNull { it.unresolved && samePrinter(it.printer, printer) }?.let {
             return "An earlier print to this printer (${it.origin.fileName.ifBlank { it.remotePath }}) was started and its outcome is not settled. Settle that one first."
         }
-        if (records.unreadable.isNotEmpty()) return "A job record on this phone cannot be read (${records.unreadable.first()}), so it cannot be shown that no earlier start is still unsettled. Nothing was sent."
+        // Stricter than the desktop, which looks only at the records it can read. A record that cannot be read may be the
+        // record of a start that was sent, so it is not passed over; [setAside] is the person's way out.
+        if (records.unreadable.isNotEmpty()) return "A job record on this phone cannot be read (${records.unreadable.first()}), so it cannot be shown that no earlier start is still unsettled. Nothing was sent. You can set that record aside in the job list."
         return null
+    }
+
+    /**
+     * The way out when a record cannot be read: it is moved, unchanged, into the folder `unreadable` beside the
+     * records, where it no longer holds any printer and can still be looked at. Only ever on the person's own word,
+     * after being told that a print started earlier may be the one it recorded. Returns where it was put, or null.
+     */
+    fun setAside(fileName: String): File? = synchronized(lock) {
+        if (fileName.contains('/') || fileName.contains('\\') || !fileName.endsWith(".json") || fileName.startsWith(".")) return null
+        val file = File(dir, fileName)
+        if (!file.isFile) return null
+        read(file)?.let { if (it.id + ".json" == fileName) return null } // a record that can be read is not set aside
+        val kept = File(dir, "unreadable"); if (!kept.isDirectory && !kept.mkdirs()) return null
+        val to = File(kept, fileName.removeSuffix(".json") + "." + now() + ".json")
+        return try {
+            Files.move(file.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            if (directorySync.sync(dir) && directorySync.sync(kept)) to else null
+        } catch (e: Exception) { null }
     }
 
     private fun read(file: File): Job? = try { jobFromJson(file.readText(Charsets.UTF_8)) } catch (e: Exception) { null }

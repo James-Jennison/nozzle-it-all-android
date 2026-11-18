@@ -12,6 +12,7 @@ android {
   applicationId = "com.nozzleitall.app"; minSdk = 28; targetSdk = 36
   versionCode = (providers.gradleProperty("companionVersionCode").orNull ?: "1").toInt()
   versionName = providers.gradleProperty("companionVersionName").orNull ?: "0.0.1"
+  testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
  }
  buildTypes {
   debug { applicationIdSuffix = ".companion.debug"; versionNameSuffix = "-debug" }
@@ -32,4 +33,6 @@ dependencies {
  implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
  testImplementation("junit:junit:4.13.2")
  testImplementation("org.json:json:20240303")
+ androidTestImplementation("androidx.test:runner:1.6.2")
+ androidTestImplementation("junit:junit:4.13.2")
 }
