@@ -257,7 +257,8 @@ private fun PrinterScreen(printer: SavedPrinter, reading: Reading?, busy: Contro
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         CameraView(printer, model)
         Text(printer.address, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (Control.EMERGENCY_STOP in offered) OutlinedButton(onClick = { asked = shown; asking = Control.EMERGENCY_STOP }, enabled = busy == null,
+        // Always there and never switched off, whatever else is on its way or whatever the printer last said (R14).
+        OutlinedButton(onClick = { asked = shown; asking = Control.EMERGENCY_STOP },
             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error), modifier = Modifier.testTag("control-EMERGENCY_STOP")) { Text("Emergency stop") }
         OutlinedButton(onClick = { confirming = true }, modifier = Modifier.testTag("remove-printer")) { Text("Remove this printer") }
     }

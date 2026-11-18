@@ -73,8 +73,12 @@ class PrintersViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 saving.lock()
-                val next = try { change(_state.value.printers).also { list -> withContext(Dispatchers.IO) { store.save(list) } } } finally { saving.unlock() }
-                _state.update { it.copy(printers = next, readings = it.readings.filterKeys { id -> next.any { p -> p.id == id } }) }
+                try {
+                    // Worked out, saved and shown before the next change may start, so no change is built on an old list.
+                    val next = change(_state.value.printers)
+                    withContext(Dispatchers.IO) { store.save(next) }
+                    _state.update { it.copy(printers = next, readings = it.readings.filterKeys { id -> next.any { p -> p.id == id } }) }
+                } finally { saving.unlock() }
             } catch (e: Exception) {
                 _state.update { it.copy(notice = "The change was not saved: ${e.message ?: e.javaClass.simpleName}") }
             }
@@ -129,15 +133,17 @@ class PrintersViewModel(app: Application) : AndroidViewModel(app) {
     fun control(printerId: String, control: Control, shown: PrinterSnapshot?) {
         val printer = _state.value.printers.firstOrNull { it.id == printerId }
         if (printer == null) { _state.update { it.copy(notice = "That printer is no longer in the list. Nothing was sent.") }; return }
-        if (printerId in _state.value.busy) return
-        _state.update { it.copy(busy = it.busy + (printerId to control)) }
+        // Nothing stands in the way of an emergency stop (R14): it is sent even while another control is still on its way.
+        val urgent = control == Control.EMERGENCY_STOP
+        if (!urgent && printerId in _state.value.busy) return
+        if (!urgent) _state.update { it.copy(busy = it.busy + (printerId to control)) }
         viewModelScope.launch {
             val result = try {
                 withContext(Dispatchers.IO) {
                     val service = try { serviceFor(printer) } catch (e: IllegalArgumentException) { return@withContext ControlResult.NotSent(plainError(e)) }
                     try { runControl(service, control, shown) } finally { try { service.close() } catch (_: Exception) { } }
                 }
-            } finally { _state.update { it.copy(busy = it.busy - printerId) } }
+            } finally { if (!urgent) _state.update { it.copy(busy = it.busy - printerId) } }
             _state.update { it.copy(notice = "${printer.label}: ${result.sentence}") }
         }
     }

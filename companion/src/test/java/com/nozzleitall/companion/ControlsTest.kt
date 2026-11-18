@@ -24,8 +24,8 @@ class ControlsTest {
     private val paused = PrinterSnapshot(true, "paused", "a.gcode", 0.3f, printDuration = 120.0)
 
     @Test fun whatIsOffered() {
-        assertEquals(emptyList<Control>(), offeredControls(null))
-        assertEquals(emptyList<Control>(), offeredControls(Reading(printing, error = "x")))
+        assertEquals(listOf(Control.EMERGENCY_STOP), offeredControls(null))
+        assertEquals(listOf(Control.EMERGENCY_STOP), offeredControls(Reading(printing, error = "x")))
         assertEquals(listOf(Control.PAUSE, Control.STOP, Control.EMERGENCY_STOP), offeredControls(Reading(printing)))
         assertEquals(listOf(Control.RESUME, Control.STOP, Control.EMERGENCY_STOP), offeredControls(Reading(paused)))
         assertEquals(listOf(Control.EMERGENCY_STOP), offeredControls(Reading(PrinterSnapshot(true, "standby"))))
@@ -59,7 +59,7 @@ class ControlsTest {
     }
 
     @Test fun resumeIsNotSentForALaterPrintOfAFileWithTheSameName() {
-        val f = Fake(paused.copy(printDuration = 40.0))
+        val f = Fake(paused.copy(printDuration = 119.0))
         assertTrue(runControl(f, Control.RESUME, paused) is ControlResult.NotSent); assertTrue(f.sent.isEmpty())
     }
 
@@ -73,9 +73,9 @@ class ControlsTest {
         val f = Fake(printing); assertTrue(runControl(f, Control.RESUME, paused) is ControlResult.NotSent); assertTrue(f.sent.isEmpty())
     }
 
-    @Test fun aRefusalIsCalledARefusalAndNeverSentAgain() {
+    @Test fun anErrorAnswerIsNotCalledALostReplyAndIsNeverSentAgain() {
         val f = Fake(printing, refuse = true); val r = runControl(f, Control.PAUSE, printing)
-        assertTrue(r is ControlResult.Refused); assertEquals(1, f.sent.size); assertTrue(r.sentence.contains("did not accept"))
+        assertTrue(r is ControlResult.ErrorAnswer); assertEquals(1, f.sent.size); assertTrue(r.sentence.contains("not sent again"))
     }
 
     @Test fun aLostReplyIsUnknownAndNeverSentAgain() {

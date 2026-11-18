@@ -28,15 +28,21 @@ sealed interface ControlResult {
     data class Done(override val sentence: String) : ControlResult
     /** Nothing was sent. */
     data class NotSent(override val sentence: String) : ControlResult
-    /** It was sent once and the printer answered that it did not accept it. */
-    data class Refused(override val sentence: String) : ControlResult
+    /**
+     * It was sent once and the printer answered with an error instead of an acceptance. That is usually a refusal, but an
+     * error answer does not prove the printer did nothing, so it is never worded as "nothing happened".
+     */
+    data class ErrorAnswer(override val sentence: String) : ControlResult
     /** It was sent once and no reply came back. */
     data class Unknown(override val sentence: String) : ControlResult
 }
 
-/** The controls a reading allows to be shown. An emergency stop is offered whenever the printer was heard from at all. */
+/**
+ * The controls a reading allows to be shown. An emergency stop is always offered (R14), whether or not the printer has
+ * been heard from: it is sent without a reading being taken first.
+ */
 fun offeredControls(reading: Reading?): List<Control> {
-    val s = reading?.snapshot?.takeIf { reading.error == null } ?: return emptyList()
+    val s = reading?.snapshot?.takeIf { reading.error == null } ?: return listOf(Control.EMERGENCY_STOP)
     if (!s.ready) return listOf(Control.EMERGENCY_STOP)
     return when (s.state) {
         "printing" -> listOf(Control.PAUSE, Control.STOP, Control.EMERGENCY_STOP)
@@ -51,8 +57,13 @@ private fun describe(s: PrinterSnapshot): String = when {
     else -> s.state
 }
 
-/** Seconds the printed-time count may differ between the reading a Resume button was shown for and the one taken at the press. */
-const val SAME_PRINT_SECONDS = 2.0
+/**
+ * Seconds the printed-time count may differ between the reading a Resume button was shown for and the one taken at the
+ * press. Klipper's count leaves out paused time, so for one paused print the two are the same number; the allowance is
+ * for rounding only. A firmware whose count moves while paused gets a refusal here, never a wrong Resume. Not yet read
+ * on a real paused print.
+ */
+const val SAME_PRINT_SECONDS = 0.5
 
 /** Whether [now] is the paused print that [shown] was. Anything that cannot be told is "no". */
 fun samePausedPrint(shown: PrinterSnapshot?, now: PrinterSnapshot): Boolean {
@@ -95,7 +106,7 @@ fun runControl(service: PrinterService, control: Control, shown: PrinterSnapshot
     } catch (e: net.jamesjennison.klippercompanion.ApiFailure) {
         // The printer answered, and the answer was not an acceptance.
         val now = try { "The printer now shows: ${describe(service.snapshot())}." } catch (e2: Exception) { "The printer cannot be read at the moment." }
-        return ControlResult.Refused("The printer answered and did not accept ${control.label}: ${plainError(e)} It was sent once. $now")
+        return ControlResult.ErrorAnswer("The printer answered ${control.label} with an error, not an acceptance: ${plainError(e)} It was sent once and not sent again. Whether the printer acted on it is told by what it shows. $now")
     } catch (e: Exception) {
         val now = try { "The printer now shows: ${describe(service.snapshot())}." } catch (e2: Exception) { "The printer cannot be read at the moment." }
         return ControlResult.Unknown("${control.label} was sent once and no reply came back (${plainError(e)}) It was not sent again. $now")
