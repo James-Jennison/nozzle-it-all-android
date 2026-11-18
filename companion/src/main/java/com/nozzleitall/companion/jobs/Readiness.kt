@@ -1,0 +1,159 @@
+package com.nozzleitall.companion.jobs
+
+import kotlin.math.abs
+import org.json.JSONArray
+import org.json.JSONObject
+
+/*
+ * The readiness rules for a Snapmaker U1 (start-and-job contract, section 5), written to give the same answer as
+ * NIA Desktop's read_gcode_facts() and start_blocker() in U1JobJournal.cpp for the same file and the same printer
+ * status. The cases both must pass are data, under src/test/resources/readiness-cases.
+ *
+ * Not here: a printer fed from lanes (the desktop's afc_start_blocker). The phone does not offer that printer yet.
+ */
+
+/** What the prepared G-code says it was sliced for, and which commands it runs. */
+data class GcodeFacts(
+    val printerModel: String = "",
+    /** One per extruder the file was sliced for. */
+    val nozzles: List<Double> = emptyList(),
+    /** The first word of each line that is not a comment, upper case. */
+    val commands: Set<String> = emptySet(),
+    /** False when the file ran more different commands than are kept. */
+    val commandsComplete: Boolean = true,
+)
+
+const val MAX_COMMANDS = 4096
+
+/** The names are the desktop's own (Blocker::Kind), so that one set of cases serves both. */
+enum class BlockerKind {
+    None, WrongModel, PrinterUnreachable, PrinterNotIdle, ToolheadUnknown, ToolheadEmpty, NozzleUnknown, NozzleMismatch,
+    ChangerNotReady, LaneUnknown, LaneEmpty, FileNotChecked, RefusedCommand
+}
+
+data class Blocker(
+    val kind: BlockerKind = BlockerKind.None,
+    val detail: String = "",
+    /** 0-based, -1 when the refusal is not about one filament. */
+    val filament: Int = -1,
+    val toolhead: Int = -1,
+    val sliced: Double = 0.0,
+    val fitted: Double = 0.0,
+)
+
+private fun asciiUpper(text: String) = buildString(text.length) { for (c in text) append(if (c in 'a'..'z') c - 32 else c) }
+
+/** As boost::iequals in the classic locale: letters A to Z only. Kotlin's own comparison also folds other alphabets. */
+private fun asciiEqualsIgnoreCase(a: String, b: String) = asciiUpper(a) == asciiUpper(b)
+
+private fun isSpace(c: Char) = c == ' ' || c in '\t'..'\r'
+
+private fun trimClassic(text: String): String {
+    var from = 0
+    var to = text.length
+    while (from < to && isSpace(text[from])) ++from
+    while (to > from && isSpace(text[to - 1])) --to
+    return text.substring(from, to)
+}
+
+private val DECIMAL = Regex("""^[+-]?(?:(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|[iI][nN][fF](?:[iI][nN][iI][tT][yY])?|[nN][aA][nN])""")
+
+/** As std::stod: the number a text begins with, null when it begins with none. Hexadecimal forms are not read. */
+internal fun leadingNumber(text: String): Double? {
+    val word = DECIMAL.find(text.trimStart { isSpace(it) })?.value ?: return null
+    val lower = word.lowercase()
+    return when {
+        lower.endsWith("nan") -> Double.NaN
+        lower.contains("inf") -> if (lower.startsWith("-")) Double.NEGATIVE_INFINITY else Double.POSITIVE_INFINITY
+        // std::stod refuses a number too large or too small to hold; such a value is then left out.
+        else -> word.toDoubleOrNull()?.takeIf { it.isFinite() && (it != 0.0 || word.substringBefore('e').substringBefore('E').none { d -> d in '1'..'9' }) }
+    }
+}
+
+/**
+ * Reads the facts from the file's bytes. Lines are taken byte for byte, as the desktop takes them, so a file in any
+ * encoding gives the same commands on both sides.
+ */
+fun readGcodeFacts(bytes: ByteArray): GcodeFacts {
+    val text = String(bytes, Charsets.ISO_8859_1)
+    fun utf8(piece: String) = String(piece.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8)
+    var model = ""
+    var nozzles = emptyList<Double>()
+    val commands = sortedSetOf<String>()
+    var complete = true
+    val ends = charArrayOf(' ', '\t', ';', '\r')
+    for (line in text.split('\n')) {
+        if (line.isEmpty() || line[0] != ';') {
+            val first = line.indexOfFirst { it != ' ' && it != '\t' }
+            if (first < 0 || line[first] == ';') continue
+            if (commands.size >= MAX_COMMANDS) { complete = false; continue }
+            var from = first
+            var end = line.indexOfAny(ends, from)
+            var command = if (end < 0) line.substring(from) else line.substring(from, end)
+            // A line number ("N12 G1 ...") stands before the command.
+            if (command.length > 1 && (command[0] == 'N' || command[0] == 'n') && command.drop(1).all { it in '0'..'9' }) {
+                if (end < 0) continue
+                from = (end until line.length).firstOrNull { line[it] != ' ' && line[it] != '\t' } ?: continue
+                if (line[from] == ';' || line[from] == '\r') continue
+                end = line.indexOfAny(ends, from)
+                command = if (end < 0) line.substring(from) else line.substring(from, end)
+            }
+            commands.add(utf8(asciiUpper(command)))
+            continue
+        }
+        if (line.length < 4) continue
+        if (line.startsWith("; printer_model = ")) model = utf8(trimClassic(line.substring(18)))
+        else if (line.startsWith("; nozzle_diameter = ")) nozzles = line.substring(20).split(',').mapNotNull { leadingNumber(it) }
+    }
+    return GcodeFacts(model, nozzles, commands, complete)
+}
+
+/**
+ * Why this file must not be sent to (and, with [start], started on) the U1 whose Moonraker status is [status]
+ * (print_stats, print_task_config, extruder to extruder3). Anything a start depends on that the printer does not
+ * report is a refusal, never a pass.
+ */
+fun u1StartBlocker(facts: GcodeFacts, status: JSONObject?, filamentToToolhead: List<Int>, start: Boolean): Blocker {
+    // A file that names another machine never goes to a U1. A file that names none is the person's own G-code.
+    if (facts.printerModel.isNotEmpty() && !asciiEqualsIgnoreCase(facts.printerModel, "Snapmaker U1"))
+        return Blocker(BlockerKind.WrongModel, detail = facts.printerModel)
+    if (!start) return Blocker()
+
+    val state = status?.optJSONObject("print_stats")?.opt("state") as? String ?: return Blocker(BlockerKind.PrinterUnreachable)
+    if (state != "standby" && state != "complete" && state != "cancelled") return Blocker(BlockerKind.PrinterNotIdle, detail = state)
+
+    val loaded: JSONArray? = status.optJSONObject("print_task_config")?.opt("filament_exist") as? JSONArray
+    for ((filament, toolhead) in filamentToToolhead.withIndex()) {
+        if (toolhead < 0) continue
+        val present = if (loaded != null && toolhead < loaded.length()) loaded.opt(toolhead) as? Boolean else null
+        if (present == null) return Blocker(BlockerKind.ToolheadUnknown, filament = filament, toolhead = toolhead)
+        if (!present) return Blocker(BlockerKind.ToolheadEmpty, filament = filament, toolhead = toolhead)
+        // Filament N was sliced for extruder N. A filament beyond the file's nozzle list has none of its own to compare.
+        if (filament >= facts.nozzles.size) continue
+        val fitted = (status.optJSONObject(if (toolhead == 0) "extruder" else "extruder$toolhead")?.opt("nozzle_diameter") as? Number)?.toDouble()
+            ?: return Blocker(BlockerKind.NozzleUnknown, filament = filament, toolhead = toolhead)
+        val sliced = facts.nozzles[filament]
+        // Written so that a value that is not a number refuses. The desktop's comparison lets one through; see the cases' README.
+        if (!(abs(fitted - sliced) <= 0.01)) return Blocker(BlockerKind.NozzleMismatch, filament = filament, toolhead = toolhead, sliced = sliced, fitted = fitted)
+    }
+    return Blocker()
+}
+
+private fun millimetres(value: Double): String =
+    if (!value.isFinite()) "unreadable" else java.math.BigDecimal(value).setScale(2, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+
+/** The sentence the person reads for a refusal on a U1; the desktop's wording. Empty when there is no refusal. */
+fun u1BlockerSentence(blocker: Blocker): String = when (blocker.kind) {
+    BlockerKind.None -> ""
+    BlockerKind.WrongModel -> "This file was sliced for ${blocker.detail}, but the selected printer is a Snapmaker U1."
+    BlockerKind.PrinterUnreachable -> "The printer did not report its state, so a print cannot be started now."
+    BlockerKind.PrinterNotIdle -> "The printer is ${blocker.detail.ifEmpty { "in an unnamed state" }}, so a print cannot be started now."
+    BlockerKind.ToolheadUnknown -> "The printer did not report whether toolhead ${blocker.toolhead + 1} has filament loaded (needed for filament ${blocker.filament + 1})."
+    BlockerKind.ToolheadEmpty -> "Toolhead ${blocker.toolhead + 1} has no filament loaded (needed for filament ${blocker.filament + 1})."
+    BlockerKind.NozzleUnknown -> "The printer did not report the nozzle fitted to toolhead ${blocker.toolhead + 1}."
+    BlockerKind.NozzleMismatch -> "Filament ${blocker.filament + 1} was sliced for a ${millimetres(blocker.sliced)} mm nozzle, but toolhead ${blocker.toolhead + 1} has a ${millimetres(blocker.fitted)} mm nozzle."
+    // Refusals of a printer fed from lanes. The U1 rules never give them; a sentence all the same, so none can be shown blank.
+    BlockerKind.ChangerNotReady, BlockerKind.LaneUnknown, BlockerKind.LaneEmpty -> "The printer's filament changer is not ready, so a print cannot be started now."
+    BlockerKind.FileNotChecked -> "This file could not be checked in full, so it is not sent."
+    BlockerKind.RefusedCommand -> "This file runs a command this printer refuses, so it is not sent."
+}
