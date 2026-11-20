@@ -168,4 +168,13 @@ class OnlyTheOwnerSendsTest {
         assertEquals(listOf("http://192.168.1.50:7125"), com.nozzleitall.companion.jobs.printersToSettle(jobs, listOf("http://192.168.1.50:7125", "http://192.168.1.51")))
         assertEquals(emptyList<String>(), com.nozzleitall.companion.jobs.printersToSettle(emptyList(), all))
     }
+
+    @Test fun aRequestTheSystemRefusesHasItsReportAndDoesNotThrow() {
+        for ((id, thrown) in listOf(901L to IllegalStateException("not allowed"), 902L to SecurityException("no"), 903L to RuntimeException("a maker's own"))) {
+            assertEquals(id, SendService.handOver(id, " cube.gcode was not taken up, so nothing of it was sent to the printer.") { throw thrown })
+            val report = SendService.reportFor(id)!!
+            assertTrue(!report.ok); assertTrue(report.sentence, report.sentence.contains("did not let the app work in the background") && report.sentence.contains("nothing of it was sent"))
+        }
+        assertEquals(904L, SendService.handOver(904L, "") { }); assertNull(SendService.reportFor(904L))
+    }
 }

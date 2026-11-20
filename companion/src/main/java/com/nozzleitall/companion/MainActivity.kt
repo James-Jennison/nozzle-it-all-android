@@ -85,13 +85,21 @@ class MainActivity : ComponentActivity() {
         // The person turned background watching on earlier: it runs again whenever the app is opened.
         if (MonitorService.wanted(this) && MonitorService.canNotify(this)) try { MonitorService.set(this, true) } catch (_: Exception) { }
         setContent { CompanionTheme { CompanionApp() } }
-        if (savedInstanceState == null) settleWhatWasLeft()
+        // Once for each time the app's process starts, whatever the system hands back of an earlier screen: a process the
+        // system stopped for memory comes back with saved state, and its interrupted send still has to be settled.
+        if (settledThisProcess.compareAndSet(false, true)) settleWhatWasLeft()
     }
 
     /**
      * After a launch: if a send was interrupted the last time (the app was stopped part-way), what happened is read
      * from that printer and its record settled. Nothing is sent to a printer to do this. It runs once the screen is up,
      * because the system lets the app ask for this work only while it is on screen, and off the thread that draws it.
+     */
+    /**
+     * It goes through the send service, so it takes its turn with any send on the service's one worker and under the
+     * owner's lock for that printer. Records are read here only to decide whether to ask; if that reading is a moment
+     * old, the worst is one settle too many, which changes nothing, or one too few, which the next send to that
+     * printer makes up for. A record on hold, and a record for a printer no longer saved, are not settled here.
      */
     private fun settleWhatWasLeft() {
         val app = applicationContext
@@ -102,11 +110,16 @@ class MainActivity : ComponentActivity() {
                         ?.filter { it.kind == PrinterKind.SNAPMAKER_U1 }?.map { it.address } ?: return@Thread
                     val jobs = JobJournal(File(app.filesDir, SendService.JOBS), androidDirectorySync).loadAll().jobs
                     for (address in printersToSettle(jobs, u1s)) SendService.settle(app, address)
-                } catch (_: Exception) { /* Not allowed just now, or nothing readable: the next launch, or the next send to that printer, settles it. */ }
+                } catch (_: Exception) {
+                    // Nothing readable, or a fault: the next start of the app, or the next send to that printer, settles it.
+                    settledThisProcess.set(false)
+                }
             }.start()
         }
     }
 }
+
+private val settledThisProcess = java.util.concurrent.atomic.AtomicBoolean(false)
 
 private val Violet = Color(0xFF8B5CF6)
 

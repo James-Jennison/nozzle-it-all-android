@@ -268,8 +268,12 @@ class SendService : Service() {
 
         /** Hands the request to the service. When the system refuses, because the app is not on screen, that is the request's report. */
         private fun ask(context: Context, intent: Intent, id: Long, notTakenUp: String): Long {
-            try { context.startForegroundService(intent) } catch (e: IllegalStateException) { publish(SendReport(id, false, NOT_ALLOWED + notTakenUp)) }
-            catch (e: SecurityException) { publish(SendReport(id, false, NOT_ALLOWED + notTakenUp)) }
+            return handOver(id, notTakenUp) { context.startForegroundService(intent) }
+        }
+
+        /** [start] hands the request over. Whatever it throws, the request has its report and the asker is not brought down. */
+        internal fun handOver(id: Long, notTakenUp: String, start: () -> Unit): Long {
+            try { start() } catch (e: RuntimeException) { publish(SendReport(id, false, NOT_ALLOWED + notTakenUp)) }
             return id
         }
 
