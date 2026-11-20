@@ -144,6 +144,21 @@ class SendServiceOnDeviceTest {
         } finally { giveTheJobFolderBack(); post("/sim/reset") }
     }
 
+    @Test fun theSimulatorsCameraStreamIsReadAsPicturesOnThisPhone() {
+        assumeTrue(phase.isEmpty())
+        val client = okhttp3.OkHttpClient.Builder().connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS).readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+            .followRedirects(false).followSslRedirects(false).build()
+        val cameras = net.jamesjennison.klippercompanion.Moonraker(sim, "").let { m -> try { m.cameras() } finally { m.close() } }
+        val shown = cameraToShow(cameras)!!
+        assertEquals(VideoKind.MJPEG, videoKind(shown))
+        var pictures = 0; var width = 0
+        kotlinx.coroutines.runBlocking {
+            kotlinx.coroutines.withTimeoutOrNull(8_000) { readPictures(client, sim, shown.stream) { pictures++; width = it.width } }
+        }
+        // Fifteen a second at most; the simulator sends fifteen. Well over one a second is the point: this is not stills.
+        assertTrue("$pictures pictures in 8 seconds", pictures >= 40); assertTrue(width > 100)
+    }
+
     @Test fun theFirstScreenDrawsSomething() {
         // The app class and the screen's root function once shared a name, and the screen was empty while every other
         // test here passed. This one copies the app's own window and looks at it: an empty screen is one flat colour.

@@ -148,6 +148,14 @@ class PrintersViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** The camera of this printer to show, or null with the reason there is none. One question to the printer. */
+    suspend fun cameraOf(printer: SavedPrinter): Pair<net.jamesjennison.klippercompanion.Camera?, String?> = withContext(Dispatchers.IO) {
+        val service = try { serviceFor(printer) } catch (e: IllegalArgumentException) { return@withContext null to plainError(e) }
+        try { cameraToShow(service.cameras())?.let { it to null } ?: (null to "This printer lists no camera.") }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null to plainError(e) }
+        finally { try { service.close() } catch (_: Exception) { } }
+    }
+
     /** Fetches still pictures from the printer's first camera for as long as the caller stays active. */
     suspend fun camera(printer: SavedPrinter, show: (ByteArray?, String?) -> Unit) = withContext(Dispatchers.IO) {
         val service = try { serviceFor(printer) } catch (e: IllegalArgumentException) { show(null, plainError(e)); return@withContext }

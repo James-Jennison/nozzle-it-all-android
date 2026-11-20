@@ -1,5 +1,8 @@
 package com.nozzleitall.companion
 
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.delay
 import java.io.File
 import com.nozzleitall.companion.jobs.JobJournal
 import com.nozzleitall.companion.jobs.androidDirectorySync
@@ -241,19 +244,86 @@ private fun WatchSwitch() {
     }
 }
 
+/** How long a moving picture is given to show its first picture before still pictures are shown in its place. */
+private const val VIDEO_PATIENCE_MS = 15_000L
+
 @Composable
 private fun CameraView(printer: SavedPrinter, model: PrintersViewModel) {
+    val owner = LocalLifecycleOwner.current
+    // Asked again each time the screen comes back: a camera can be switched on or off at the printer meanwhile.
+    var camera by remember(printer.id) { mutableStateOf<net.jamesjennison.klippercompanion.Camera?>(null) }
+    var noCamera by remember(printer.id) { mutableStateOf<String?>(null) }
+    var started by remember(printer.id) { mutableStateOf(false) }
+    LaunchedEffect(printer, owner) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            started = true
+            try { while (camera == null) { val (found, why) = model.cameraOf(printer); camera = found; noCamera = why; if (found == null) delay(10_000) }; kotlinx.coroutines.awaitCancellation() }
+            finally { started = false }
+        }
+    }
+    val kind = camera?.let { videoKind(it) } ?: VideoKind.NONE
+    // Still pictures are shown when the camera has no moving picture this app can show, or when the moving picture
+    // did not start in time; the person can ask for it again.
+    var gaveUp by rememberSaveable(printer.id) { mutableStateOf(false) }
+    var full by rememberSaveable(printer.id) { mutableStateOf(false) }
+    var video by remember(printer.id, gaveUp) { mutableStateOf(VideoState()) }
+    val live = kind != VideoKind.NONE && !gaveUp
+    if (live && started) LaunchedEffect(printer.id, camera) { delay(VIDEO_PATIENCE_MS); if (video.pictures == 0L) gaveUp = true }
+    val label = "Camera of ${printer.label}"
+    val picture: @Composable (Modifier) -> Unit = { modifier ->
+        val c = camera
+        when {
+            c == null || !started -> Box(modifier)
+            live && kind == VideoKind.WEBRTC -> WebRtcVideo(printer.address, c, modifier.testTag("camera-live"), label) { video = it }
+            live && kind == VideoKind.MJPEG -> MjpegVideo(printer.address, c, modifier.testTag("camera-live"), label) { video = it }
+            else -> StillPictures(printer, model, modifier, label)
+        }
+    }
+    if (full) Dialog(onDismissRequest = { full = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize().background(Color.Black).testTag("camera-full")) {
+            picture(Modifier.fillMaxSize())
+            // Over the picture, because a web view under it would keep the touch to itself.
+            Box(Modifier.matchParentSize().clickable(onClickLabel = "Close the large picture") { full = false })
+            TextButton(onClick = { full = false }, modifier = Modifier.align(Alignment.TopEnd).padding(12.dp)) { Text("Close", color = Color.White) }
+        }
+    }
+    Surface(shape = RoundedCornerShape(20.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+        Column {
+            when {
+                camera == null -> Text(if (noCamera != null) "Camera: $noCamera" else "Camera: asking the printer.", Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall)
+                // One player at a time: while the large picture is open, the small one is not drawn.
+                full -> Text("The camera is shown large.", Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall)
+                else -> Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)) {
+                    picture(Modifier.fillMaxSize())
+                    Box(Modifier.matchParentSize().clickable(onClickLabel = "Show the camera large") { full = true }.testTag("camera-open"))
+                }
+            }
+            if (camera != null && !full) Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(when {
+                    kind == VideoKind.NONE -> "Still pictures, one a second. Tap the picture to see it large."
+                    gaveUp -> "Live video did not start, so these are still pictures."
+                    video.playing -> "Live video. Tap it to see it large."
+                    video.pictures > 0 -> "Live video stopped for a moment. Trying again."
+                    else -> "Live video: connecting."
+                }, Modifier.weight(1f).testTag("camera-line"), style = MaterialTheme.typography.bodySmall)
+                if (gaveUp) TextButton(onClick = { gaveUp = false }, modifier = Modifier.testTag("camera-retry")) { Text("Try live video") }
+            }
+        }
+    }
+}
+
+/** The camera's still pictures, one a second, for as long as the screen is in front. */
+@Composable
+private fun StillPictures(printer: SavedPrinter, model: PrintersViewModel, modifier: Modifier, description: String) {
     var frame by remember(printer.id) { mutableStateOf<ByteArray?>(null) }
     var problem by remember(printer.id) { mutableStateOf<String?>(null) }
-    val owner = LocalLifecycleOwner.current
-    LaunchedEffect(printer, owner) { owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { model.camera(printer) { bytes, why -> if (bytes != null) frame = bytes; problem = why } } }
+    LaunchedEffect(printer) { model.camera(printer) { bytes, why -> if (bytes != null) frame = bytes; problem = why } }
     val bitmap = remember(frame) { frame?.let { try { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } catch (e: Exception) { null } } }
-    Surface(shape = RoundedCornerShape(20.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+    Box(modifier, contentAlignment = Alignment.Center) {
         when {
-            problem != null -> Text("Camera: $problem", Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall)
-            bitmap != null -> Image(bitmap, contentDescription = "Camera picture from ${printer.label}", contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxWidth().aspectRatio(bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1)).testTag("camera"))
-            else -> Text("Camera: waiting for a picture.", Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall)
+            bitmap != null -> Image(bitmap, contentDescription = description, contentScale = ContentScale.Fit, modifier = Modifier.matchParentSize().testTag("camera"))
+            problem != null -> Text("Camera: $problem", Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall, color = Color.White)
+            else -> Text("Camera: waiting for a picture.", Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall, color = Color.White)
         }
     }
 }
