@@ -81,7 +81,7 @@ class MonitorService : Service() {
                         // stopped answering keeps the last progress it gave until the person has been told so, then none.
                         val going = progressOf(p.label, snapshot)
                         // Not after the watching has been stopped: the read above can outlast the stop by a few seconds.
-                        if (going != null) { if (scope.isActive) { manager.notify(TAG_PROGRESS, p.id.hashCode(), progress(going)); progressShown += p.id } }
+                        if (going != null) { if (scope.isActive && p.id !in forgotten) { manager.notify(TAG_PROGRESS, p.id.hashCode(), progress(going)); progressShown += p.id } }
                         else if (snapshot != null || next?.toldOffline == true) clearProgress(manager, p.id)
                     }
                     // The widget on the home screen is kept in step with what was just read, at no further cost to the printers.
@@ -129,6 +129,15 @@ class MonitorService : Service() {
         .setContentTitle(notice.title).setContentText(notice.text).setStyle(Notification.BigTextStyle().bigText(notice.text)).setAutoCancel(true).setContentIntent(open()).build()
 
     companion object {
+        /**
+         * A printer was removed: its progress goes now, not at the next reading, and a reading already under way does
+         * not put it back. A printer's id is never given to another printer, so the ids are kept for the process's life.
+         */
+        private val forgotten: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+        fun forget(context: Context, printerId: String) {
+            forgotten += printerId
+            try { context.getSystemService(NotificationManager::class.java).cancel(TAG_PROGRESS, printerId.hashCode()) } catch (_: Exception) { }
+        }
         private const val CHANNEL_STATUS = "monitor-status"
         private const val CHANNEL_PROGRESS = "print-progress"
         private const val TAG_PROGRESS = "progress"

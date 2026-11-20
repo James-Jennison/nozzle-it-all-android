@@ -65,7 +65,7 @@ class PrintersViewModel(app: Application) : AndroidViewModel(app) {
         return null
     }
 
-    fun remove(id: String) = persist { list -> list.filterNot { it.id == id } }
+    fun remove(id: String) { persist { list -> list.filterNot { it.id == id } }; MonitorService.forget(getApplication(), id) }
 
     private val saving = kotlinx.coroutines.sync.Mutex()
 
