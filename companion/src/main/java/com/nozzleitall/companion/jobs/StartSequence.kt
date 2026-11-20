@@ -281,6 +281,13 @@ class StartSequence internal constructor(
     }
 }
 
+/** True for a record that an interrupted send left behind and that a settle would change: see [StartSequence.settle]. */
+fun leftBehind(job: Job): Boolean =
+    (job.unresolved && job.state != JobState.HELD) || (!job.startSent && (job.state == JobState.UPLOADING || job.state == JobState.VERIFYING))
+
+/** Of [addresses], those whose printer has a record an interrupted send left behind. Reads only. */
+fun printersToSettle(jobs: List<Job>, addresses: List<String>): List<String> = addresses.filter { address -> jobs.any { samePrinter(it.printer, address) && leftBehind(it) } }
+
 /**
  * Whether the calling thread is the one that draws the screen. The app sets it once, at its start; on a computer, in
  * tests, there is no such thread. [SendOwner] refuses to work on that thread.

@@ -1,5 +1,9 @@
 package com.nozzleitall.companion
 
+import java.io.File
+import com.nozzleitall.companion.jobs.JobJournal
+import com.nozzleitall.companion.jobs.androidDirectorySync
+import com.nozzleitall.companion.jobs.printersToSettle
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
@@ -81,6 +85,26 @@ class MainActivity : ComponentActivity() {
         // The person turned background watching on earlier: it runs again whenever the app is opened.
         if (MonitorService.wanted(this) && MonitorService.canNotify(this)) try { MonitorService.set(this, true) } catch (_: Exception) { }
         setContent { CompanionTheme { CompanionApp() } }
+        if (savedInstanceState == null) settleWhatWasLeft()
+    }
+
+    /**
+     * After a launch: if a send was interrupted the last time (the app was stopped part-way), what happened is read
+     * from that printer and its record settled. Nothing is sent to a printer to do this. It runs once the screen is up,
+     * because the system lets the app ask for this work only while it is on screen, and off the thread that draws it.
+     */
+    private fun settleWhatWasLeft() {
+        val app = applicationContext
+        window.decorView.post {
+            Thread {
+                try {
+                    val u1s = (PrinterStore(File(app.filesDir, "printers.json"), KeystoreSealer()).load() as? StoreRead.Loaded)?.printers
+                        ?.filter { it.kind == PrinterKind.SNAPMAKER_U1 }?.map { it.address } ?: return@Thread
+                    val jobs = JobJournal(File(app.filesDir, SendService.JOBS), androidDirectorySync).loadAll().jobs
+                    for (address in printersToSettle(jobs, u1s)) SendService.settle(app, address)
+                } catch (_: Exception) { /* Not allowed just now, or nothing readable: the next launch, or the next send to that printer, settles it. */ }
+            }.start()
+        }
     }
 }
 

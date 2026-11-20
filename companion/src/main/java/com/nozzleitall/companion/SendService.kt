@@ -156,7 +156,12 @@ class SendService : Service() {
      */
     private fun dropTheRest(why: String) { for (work in works.dropWaiting()) report(work, SendReport(work.id, false, why + notTakenUp(work))) }
 
-    /** The system's limit on this kind of foreground work was reached. Nothing is sent again; the next launch settles it. */
+    /**
+     * The system's limit on this kind of foreground work was reached, and the service must stop within seconds. A send
+     * the worker has already taken up goes on if the process lives, without the foreground's protection; nothing can be
+     * done about that here. What protects the print then is the record written before each step and the settle from the
+     * printer's own state. Nothing is sent again.
+     */
     override fun onTimeout(startId: Int, fgsType: Int) { dropTheRest("The phone's time limit for background work was reached."); stopSelf() }
 
     override fun onDestroy() { dropTheRest("The app's background work was stopped."); worker.shutdown(); super.onDestroy() }
@@ -174,7 +179,10 @@ class SendService : Service() {
             is SendWork.Send -> {
                 (addressRefusal(work.address) ?: fileRefusal(work.path, listOf(filesDir, cacheDir)))?.let { return SendReport(work.id, false, "$it Nothing was sent to the printer.") }
                 val file = File(work.path).canonicalFile
-                // Before anything is sent to this printer: whatever an interrupted send left behind is settled first.
+                // Before anything is sent to this printer: whatever an interrupted send left behind is settled first. The
+                // settle's answer is not needed: it is null only while another send to this printer is under way, which
+                // cannot be here, because this worker does one piece at a time; and the owner refuses a second send to a
+                // printer by itself.
                 owner.settle(link)
                 val result = owner.send(link, SendRequest(work.fileName, file, work.start, work.options))
                 SendReport(work.id, result.ok, result.sentence, result.job)
@@ -250,12 +258,19 @@ class SendService : Service() {
                 .putExtra(X_TOOLHEADS, options.toolheadMap.toIntArray())
             options.bedLevel?.let { intent.putExtra(X_BED_LEVEL, it) }; options.flowCalibrate?.let { intent.putExtra(X_FLOW, it) }
             options.shaperCalibrate?.let { intent.putExtra(X_SHAPER, it) }; options.timeLapse?.let { intent.putExtra(X_TIME_LAPSE, it) }
-            context.startForegroundService(intent); return id
+            return ask(context, intent, id, " $fileName was not taken up, so nothing of it was sent to the printer.")
         }
 
         /** Asks for what an interrupted send left behind for the U1 at [address] to be settled from the printer. Nothing is sent. */
         fun settle(context: Context, address: String): Long {
-            val id = ids.incrementAndGet(); context.startForegroundService(base(context, ACTION_SETTLE, id, address)); return id
+            val id = ids.incrementAndGet(); return ask(context, base(context, ACTION_SETTLE, id, address), id, " Nothing was checked.")
+        }
+
+        /** Hands the request to the service. When the system refuses, because the app is not on screen, that is the request's report. */
+        private fun ask(context: Context, intent: Intent, id: Long, notTakenUp: String): Long {
+            try { context.startForegroundService(intent) } catch (e: IllegalStateException) { publish(SendReport(id, false, NOT_ALLOWED + notTakenUp)) }
+            catch (e: SecurityException) { publish(SendReport(id, false, NOT_ALLOWED + notTakenUp)) }
+            return id
         }
 
         private fun base(context: Context, action: String, id: Long, address: String): Intent =

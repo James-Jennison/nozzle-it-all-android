@@ -1,5 +1,6 @@
 package com.nozzleitall.companion
 
+import com.nozzleitall.companion.jobs.JobState
 import java.io.File
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
@@ -61,7 +62,30 @@ class OnlyTheOwnerSendsTest {
     @Test fun noScreenAsksTheSendServiceYet() {
         // The gate for starting from the phone (contract section 8a) is not closed. Until it is, nothing in the app
         // but the service itself so much as names it; the day a screen does, this is changed on purpose and reviewed.
-        assertEquals(listOf(service), where(namesTheService))
+        // What a screen may do: ask, at launch, for an interrupted send to be settled, which sends nothing.
+        val activity = "java/com/nozzleitall/companion/MainActivity.kt"
+        assertEquals(listOf(activity, service), where(namesTheService))
+        assertEquals(emptyList<String>(), where("\\bSendService\\s*\\.\\s*send\\b"))
+        assertEquals(listOf(activity), where("\\bSendService\\s*\\.\\s*settle\\b"))
+    }
+
+    @Test fun theSendServiceCannotBeAskedFromOutsideTheApp() {
+        val manifest = File(root, "AndroidManifest.xml").readText()
+        val entry = Regex("<service[^>]*android:name=\"\\.SendService\"[^>]*>").find(manifest)?.value ?: ""
+        assertTrue(entry, entry.contains("android:exported=\"false\"")); assertTrue(!entry.contains("android:permission"))
+    }
+
+    @Test fun noClassSharesItsNameWithAFunctionOfTheSamePackage() {
+        // CompanionApp was once both the screen's root function and the app class: `CompanionApp()` then made the class,
+        // and the screen drew nothing. The compiler allows it, so this does not.
+        val classes = HashSet<String>(); val functions = HashSet<String>()
+        for ((path, text) in sources) {
+            val pkg = Regex("^package\\s+([\\w.]+)", RegexOption.MULTILINE).find(text)?.groupValues?.get(1) ?: path
+            Regex("^(?:internal |private |public |open |abstract |data |sealed |enum )*(?:class|object|interface)\\s+(\\w+)", RegexOption.MULTILINE).findAll(code(text)).forEach { classes += pkg + "." + it.groupValues[1] }
+            Regex("^(?:@\\w+\\s+)*(?:internal |private |public |suspend |inline )*fun\\s+(\\w+)\\s*\\(", RegexOption.MULTILINE).findAll(code(text)).forEach { functions += pkg + "." + it.groupValues[1] }
+        }
+        assertTrue(classes.size > 20 && functions.size > 20)
+        assertEquals(emptySet<String>(), classes intersect functions)
     }
 
     @Test fun theseChecksDoSeeWhatTheyAreFor() {
@@ -132,5 +156,16 @@ class OnlyTheOwnerSendsTest {
             a.start(); b.start(); start.countDown(); a.join(); b.join()
             assertTrue("round $round: taken=$taken dropped=$dropped", taken != dropped.isNotEmpty())
         }
+    }
+
+    @Test fun aRecordLeftByAnInterruptedSendIsFoundForItsPrinterOnly() {
+        fun job(printer: String, state: JobState, startSent: Boolean) =
+            com.nozzleitall.companion.jobs.Job("id-$printer-$state", printer, "a".repeat(64), "x.gcode", startSent, state)
+        val jobs = listOf(job("192.168.1.50", JobState.STARTING, true), job("192.168.1.51", JobState.PRINTING, true), job("192.168.1.52", JobState.UPLOADING, false),
+            job("192.168.1.53", JobState.HELD, true), job("192.168.1.54", JobState.COMPLETED, true), job("192.168.1.55", JobState.FAILED, false))
+        val all = (50..56).map { "http://192.168.1.$it" }
+        assertEquals(listOf("http://192.168.1.50", "http://192.168.1.52"), com.nozzleitall.companion.jobs.printersToSettle(jobs, all))
+        assertEquals(listOf("http://192.168.1.50:7125"), com.nozzleitall.companion.jobs.printersToSettle(jobs, listOf("http://192.168.1.50:7125", "http://192.168.1.51")))
+        assertEquals(emptyList<String>(), com.nozzleitall.companion.jobs.printersToSettle(emptyList(), all))
     }
 }

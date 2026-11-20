@@ -14,7 +14,6 @@ import java.net.URL
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
@@ -116,6 +115,54 @@ class SendServiceOnDeviceTest {
         } finally { giveTheJobFolderBack() }
     }
 
+    @Test fun aScreenRebuiltPartWayThroughDoesNotDisturbTheSend() {
+        assumeTrue(phase.isEmpty()); post("/sim/reset"); claimTheJobFolder()
+        try {
+            val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            val id = SendService.send(context, sim, "the simulator", "cube.gcode", gcode("sst-cube.gcode"), true, options)
+            // The screen is thrown away and built again, twice, while the file is on its way (as a turn of the phone does).
+            repeat(2) { Thread.sleep(300); instrumentation.runOnMainSync { activity.recreate() }; instrumentation.waitForIdleSync() }
+            val report = reportOf(id, 90)
+            assertTrue(report.sentence, report.ok)
+            assertEquals(JobState.PRINTING, journal().loadAll().jobs.single().state)
+            assertEquals(1, state().getInt("startRequests")); assertEquals(1, state().getInt("startsExecuted"))
+        } finally { giveTheJobFolderBack(); post("/sim/reset") }
+    }
+
+    @Test fun aRequestFromBehindIsAnsweredAndNeverHalfDone() {
+        // With the app off the screen the system may refuse foreground work. Whichever it does on this phone, the request
+        // gets its report, and the printer either got the whole checked send or nothing at all.
+        assumeTrue(phase.isEmpty()); post("/sim/reset"); claimTheJobFolder()
+        try {
+            onScreen(); instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME)
+            Thread.sleep(20_000)
+            val report = reportOf(SendService.send(context, sim, "the simulator", "cube.gcode", gcode("sst-cube.gcode"), true, options), 90)
+            val starts = state().getInt("startRequests"); val jobs = journal().loadAll().jobs
+            android.util.Log.i("SendServiceTest", "from behind: ok=${report.ok} starts=$starts sentence=${report.sentence}")
+            if (report.ok) { assertEquals(1, starts); assertEquals(JobState.PRINTING, jobs.single().state) }
+            else { assertEquals(0, starts); assertTrue(jobs.isEmpty()); assertTrue(report.sentence, report.sentence.contains("did not let the app work in the background")) }
+        } finally { giveTheJobFolderBack(); post("/sim/reset") }
+    }
+
+    @Test fun theFirstScreenDrawsSomething() {
+        // The app class and the screen's root function once shared a name, and the screen was empty while every other
+        // test here passed. This one copies the app's own window and looks at it: an empty screen is one flat colour.
+        assumeTrue(phase.isEmpty())
+        val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        instrumentation.waitForIdleSync(); Thread.sleep(2500)
+        val view = activity.window.decorView
+        val picture = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
+        val thread = android.os.HandlerThread("copy").also { it.start() }
+        val done = java.util.concurrent.CountDownLatch(1); var result = -1
+        android.view.PixelCopy.request(activity.window, picture, { result = it; done.countDown() }, android.os.Handler(thread.looper))
+        assertTrue("the window could not be copied", done.await(10, java.util.concurrent.TimeUnit.SECONDS) && result == android.view.PixelCopy.SUCCESS)
+        thread.quitSafely()
+        // The middle of the window, away from the system's bars at its top and bottom.
+        val colours = HashSet<Int>()
+        for (y in picture.height / 8 until picture.height * 7 / 8 step 7) for (x in 0 until picture.width step 7) colours += picture.getPixel(x, y)
+        assertTrue("the first screen is ${colours.size} flat colour(s): nothing was drawn", colours.size > 8)
+    }
+
     @Test fun theOwnerRefusesTheScreensThreadInTheRealApp() {
         assumeTrue(phase.isEmpty())
         var refused = false
@@ -143,13 +190,14 @@ class SendServiceOnDeviceTest {
             val left = journal().loadAll(); assertTrue(left.unreadable.isEmpty())
             val before = left.jobs.single()
             assertTrue("left as ${before.state}", before.state in setOf(JobState.STARTING, JobState.START_UNCONFIRMED))
+            // Opening the app settles it by itself when the simulator is one of the saved printers; asking again here
+            // covers a phone on which it is not. Either way the settle only reads the printer.
             onScreen()
             val settled = reportOf(SendService.settle(context, sim), 120)
             assertTrue(settled.sentence, settled.ok)
             val after = journal().loadAll().jobs.single()
             assertEquals(JobState.PRINTING, after.state); assertEquals(before.id, after.id)
             assertEquals("nothing was sent again", 1, state().getInt("startRequests")); assertEquals(1, state().getInt("startsExecuted"))
-            assertNotNull(settled.settled.singleOrNull { it.id == before.id })
             // And a new file now: the printer is busy with that job, so it is sent nothing.
             val second = reportOf(SendService.send(context, sim, "the simulator", "other.gcode", gcode("sst-other.gcode"), true, options), 90)
             assertFalse(second.sentence, second.ok); assertEquals(1, state().getInt("startRequests"))
