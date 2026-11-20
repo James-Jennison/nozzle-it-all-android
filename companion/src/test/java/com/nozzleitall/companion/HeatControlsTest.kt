@@ -95,16 +95,20 @@ class HeatControlsTest {
 
     @Test fun duringAPrintItIsSentOnlyForThePrintThatWasAskedAbout() {
         val same = Fake(state = "printing", file = "a.gcode", seconds = 130.0); assertTrue(runHeat(same, HeatAction.SET_NOZZLE, 230, shown("a.gcode", 100.0)) is ControlResult.Done); assertEquals(1, same.sent.size)
-        val other = Fake(state = "printing", file = "b.gcode"); val r = runHeat(other, HeatAction.SET_NOZZLE, 230, shown("a.gcode"))
+        val other = Fake(state = "printing", file = "b.gcode", seconds = 200.0); val r = runHeat(other, HeatAction.SET_NOZZLE, 230, shown("a.gcode", 100.0))
         assertTrue(r is ControlResult.NotSent && r.sentence.contains("no longer on the print")); assertTrue(other.sent.isEmpty())
         // The same file, printed again: its count of seconds has started over.
         val again = Fake(state = "printing", file = "a.gcode", seconds = 12.0); assertTrue(runHeat(again, HeatAction.SET_NOZZLE, 230, shown("a.gcode", 3000.0)) is ControlResult.NotSent); assertTrue(again.sent.isEmpty())
-        // A printer that gives no count is told by the name.
-        val noCount = Fake(state = "paused", file = "a.gcode"); assertTrue(runHeat(noCount, HeatAction.SET_BED, 60, shown("a.gcode", 500.0, "paused")) is ControlResult.Done)
+        // A printer that gives no count cannot be shown to be on the same print: a name is not enough to change a print on.
+        val noCount = Fake(state = "paused", file = "a.gcode"); assertTrue(runHeat(noCount, HeatAction.SET_BED, 60, shown("a.gcode", 500.0, "paused")) is ControlResult.NotSent); assertTrue(noCount.sent.isEmpty())
+        val neverCounted = Fake(state = "printing", file = "a.gcode", seconds = 40.0); assertTrue(runHeat(neverCounted, HeatAction.SET_BED, 60, shown("a.gcode")) is ControlResult.NotSent)
+        // A paused print's count stands still: the same count is the same print.
+        val paused = Fake(state = "paused", file = "a.gcode", seconds = 500.0); assertTrue(runHeat(paused, HeatAction.SET_BED, 60, shown("a.gcode", 500.0, "paused")) is ControlResult.Done)
         // Asked of an idle printer, so no print was named: a print that began meanwhile is not changed.
         val began = Fake(state = "paused", file = "a.gcode"); assertTrue(runHeat(began, HeatAction.SET_BED, 60, null) is ControlResult.NotSent); assertTrue(began.sent.isEmpty())
         val idleShown = Fake(state = "printing", file = "a.gcode"); assertTrue(runHeat(idleShown, HeatAction.SET_BED, 60, shown("a.gcode", state = "standby")) is ControlResult.NotSent)
-        assertTrue(samePrintStill(shown("a.gcode", 100.0), shown("a.gcode", 100.0))); assertTrue(!samePrintStill(shown("", 1.0), shown("", 2.0))); assertTrue(!samePrintStill(null, shown("a.gcode")))
+        assertTrue(samePrintStill(shown("a.gcode", 100.0), shown("a.gcode", 100.0))); assertTrue(!samePrintStill(shown("", 1.0), shown("", 2.0))); assertTrue(!samePrintStill(null, shown("a.gcode", 5.0)))
+        assertTrue(!samePrintStill(shown("a.gcode"), shown("a.gcode", 5.0))); assertTrue(!samePrintStill(shown("a.gcode", 5.0), shown("a.gcode"))); assertTrue(!samePrintStill(shown("a.gcode", 100.0), shown("a.gcode", 99.0)))
     }
 
     @Test fun whatWasAllowedOnAnIdlePrinterIsNotSentIntoAPrintThatBeganInTheMeantime() {

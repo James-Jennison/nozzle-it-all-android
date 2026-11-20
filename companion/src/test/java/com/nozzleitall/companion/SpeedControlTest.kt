@@ -45,6 +45,14 @@ class SpeedControlTest {
         val f = Fake(); assertTrue(runSpeed(f, 120, shown()) is ControlResult.Done); assertEquals(listOf("M220 S120"), f.sent)
     }
 
+    @Test fun aPausedPrintAndAPrintJustBegunAreEachTheirOwn() {
+        val paused = Fake(state = "paused", seconds = 400.0); assertTrue(runSpeed(paused, 80, shown(seconds = 400.0, state = "paused")) is ControlResult.Done); assertEquals(listOf("M220 S80"), paused.sent)
+        val begun = Fake(seconds = 3.0); assertTrue(runSpeed(begun, 110, shown(seconds = 1.0)) is ControlResult.Done)
+        // No count from the printer, on either reading: not shown to be the same print, so not sent.
+        val noCount = Fake(seconds = null); assertTrue(runSpeed(noCount, 110, shown()) is ControlResult.NotSent); assertTrue(noCount.sent.isEmpty())
+        val shownWithout = Fake(); assertTrue(runSpeed(shownWithout, 110, shown(seconds = null)) is ControlResult.NotSent); assertTrue(shownWithout.sent.isEmpty())
+    }
+
     @Test fun itIsNotSentToAnotherPrintOrToAPrinterThatHasGoneIdle() {
         val other = Fake(file = "b.gcode"); assertTrue(runSpeed(other, 120, shown()) is ControlResult.NotSent); assertTrue(other.sent.isEmpty())
         val again = Fake(seconds = 5.0); assertTrue("the same file printed again", runSpeed(again, 120, shown(seconds = 4000.0)) is ControlResult.NotSent); assertTrue(again.sent.isEmpty())

@@ -38,7 +38,9 @@ fun judgeSpeed(status: SpeedFlowStatus, percent: Int): SpeedJudgement = when {
 
 /**
  * Sets the print speed, blocking. Judged against a reading taken now; sent only if the printer is still on [shown],
- * the print the question named.
+ * the print the question named. Between that last reading and the command there is a moment in which the print could
+ * end; the printer gives no way to ask and act in one step, so that moment is accepted, and the command is harmless to
+ * a printer that has just finished. It sets Klipper's speed factor and nothing else, from the next move planned.
  */
 fun runSpeed(service: PrinterService, percent: Int, shown: PrinterSnapshot?): ControlResult {
     val status = try { service.speedFlowStatus() } catch (e: Exception) { return ControlResult.NotSent("${plainError(e)} Nothing was sent.") }

@@ -86,12 +86,14 @@ fun readHeat(service: PrinterService): HeatFacts {
 /**
  * Whether [now] is still the print that [shown] was when the person was asked. The file's name alone is not enough: the
  * same file can be printed again. The printer's count of seconds printed only goes up within one print and starts again
- * with the next, so a count that has gone down is another print. A printer that gives no count is told by the name.
+ * with the next, so a count that has gone down is another print. A printer that gives no count on either reading cannot
+ * be shown to be on the same print, and that is a "no": as with Resume, a control that changes a print is not sent on
+ * the strength of a name. The allowance is for rounding; Klipper's count stands still while a print is paused.
  */
 fun samePrintStill(shown: PrinterSnapshot?, now: PrinterSnapshot): Boolean {
     if (shown == null || shown.filename.isBlank() || shown.filename != now.filename) return false
     val before = shown.printDuration?.takeIf { it.isFinite() }; val after = now.printDuration?.takeIf { it.isFinite() }
-    return before == null || after == null || after >= before - SAME_PRINT_SECONDS
+    return before != null && after != null && after >= before - SAME_PRINT_SECONDS
 }
 
 /**

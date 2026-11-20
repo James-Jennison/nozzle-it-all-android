@@ -386,7 +386,7 @@ private fun HeatCard(printer: SavedPrinter, shown: net.jamesjennison.klippercomp
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(typed, { typed = it.filter(Char::isDigit).take(3) }, label = { Text("Percent") }, singleLine = true,
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number), modifier = Modifier.testTag("speed-field"))
-                    Text("From $SPEED_LOWEST to $SPEED_HIGHEST. 100 is the speed the file was made for.", style = MaterialTheme.typography.bodySmall)
+                    Text("From $SPEED_LOWEST to $SPEED_HIGHEST. 100 is the speed the file was made for. If the file itself changes the speed further on, that replaces this.", style = MaterialTheme.typography.bodySmall)
                     Text("This changes the print that is ${if (f.printState == "paused") "paused" else "running"}: ${file?.substringAfterLast('/') ?: "file not named"}.", style = MaterialTheme.typography.bodySmall)
                     (judged as? SpeedJudgement.No)?.let { Text(it.sentence, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                 }
