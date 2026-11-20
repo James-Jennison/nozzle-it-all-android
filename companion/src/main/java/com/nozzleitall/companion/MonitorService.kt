@@ -44,7 +44,12 @@ class MonitorService : Service() {
         return START_STICKY
     }
 
-    override fun onDestroy() { scope.cancel(); super.onDestroy() }
+    override fun onDestroy() {
+        scope.cancel()
+        // At once, not when the loop gets round to it: the progress this service kept up is no longer kept up.
+        try { val manager = getSystemService(NotificationManager::class.java); for (n in manager.activeNotifications) if (n.tag == TAG_PROGRESS) manager.cancel(n.tag, n.id) } catch (_: Exception) { }
+        super.onDestroy()
+    }
 
     private suspend fun watch() {
         val store = PrinterStore(File(filesDir, "printers.json"), KeystoreSealer())
@@ -60,6 +65,8 @@ class MonitorService : Service() {
                 if (printers != null) {
                     // A printer that was removed or edited gets a new client; nothing is remembered about it.
                     for (id in services.keys.toList()) if (printers.none { it == services[id]?.first }) { closeQuietly(services.remove(id)?.second); known.remove(id); clearProgress(manager, id) }
+                    // A printer that is no longer saved, whether or not it was ever reached, keeps no progress standing.
+                    for (id in progressShown.toList()) if (printers.none { it.id == id }) clearProgress(manager, id)
                     for (p in printers) {
                         val service = services[p.id]?.second ?: try { serviceFor(p).also { services[p.id] = p to it } } catch (e: IllegalArgumentException) { null } ?: continue
                         val snapshot = try { service.snapshot() } catch (e: Exception) { null }
@@ -69,7 +76,8 @@ class MonitorService : Service() {
                         // While a print runs, its progress stays where the lock screen shows it. A printer that has
                         // stopped answering keeps the last progress it gave until the person has been told so, then none.
                         val going = progressOf(p.label, snapshot)
-                        if (going != null) { manager.notify(TAG_PROGRESS, p.id.hashCode(), progress(going)); progressShown += p.id }
+                        // Not after the watching has been stopped: the read above can outlast the stop by a few seconds.
+                        if (going != null) { if (scope.isActive) { manager.notify(TAG_PROGRESS, p.id.hashCode(), progress(going)); progressShown += p.id } }
                         else if (snapshot != null || next?.toldOffline == true) clearProgress(manager, p.id)
                     }
                     manager.notify(STATUS_ID, status(if (printers.isEmpty()) "No printers to watch." else if (printers.size == 1) "Watching 1 printer." else "Watching ${printers.size} printers."))
