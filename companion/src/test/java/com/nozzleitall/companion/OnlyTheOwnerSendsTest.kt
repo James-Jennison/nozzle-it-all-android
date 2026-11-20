@@ -14,48 +14,70 @@ import org.junit.Test
  * a change that trips one is a change to how a print is started, and is reviewed as that.
  */
 class OnlyTheOwnerSendsTest {
-    private val main = File("src/main/java").also { check(it.isDirectory) { "run from the companion module: ${it.absolutePath}" } }
-    private val sources: List<File> = main.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
+    private val root = File("src/main").also { check(it.isDirectory) { "run from the companion module: ${it.absolutePath}" } }
+    /** Every Kotlin and Java source of the app itself, by its path under src/main. Tests are not the app. */
+    private val sources: Map<String, String> = root.walkTopDown().filter { it.isFile && (it.extension == "kt" || it.extension == "java") }
+        .associate { it.relativeTo(root).invariantSeparatorsPath to it.readText() }
+    private val jobs = "java/com/nozzleitall/companion/jobs/"
+    private val sequence = jobs + "StartSequence.kt"; private val link = jobs + "U1HttpLink.kt"
+    private val service = "java/com/nozzleitall/companion/SendService.kt"
 
-    /** The files in which [text] appears outside comments, by name. */
-    private fun filesWith(text: String): List<String> = sources.filter { file ->
-        file.readLines().any { line -> line.substringBefore("//").let { code -> !code.trimStart().startsWith("*") && !code.trimStart().startsWith("/*") && code.contains(text) } }
-    }.map { it.name }.sorted()
+    /** The code of a source without its comments, so that writing about a rule does not trip it. */
+    private fun code(text: String): String = text.replace(Regex("/\\*.*?\\*/", RegexOption.DOT_MATCHES_ALL), " ").lines().joinToString("\n") { it.substringBefore("//") }
 
-    @Test fun thereAreSourcesToRead() { assertTrue(sources.size >= 14); assertTrue(sources.any { it.name == "SendService.kt" }) }
+    /** The sources, by path, whose code matches [pattern]. */
+    private fun where(pattern: String, among: Map<String, String> = sources): List<String> = among.filter { Regex(pattern).containsMatchIn(code(it.value)) }.keys.sorted()
+
+    // What is looked for. Spaces and line breaks around the dot and the bracket do not hide a call.
+    private val makesASequence = "\\bStartSequence\\s*\\("; private val makesLocks = "\\bPrinterLocks\\s*\\("
+    private val asksForTheOwner = "\\bSendOwner\\s*\\.\\s*get\\b"; private val makesALink = "\\bU1HttpLink\\s*\\("
+    private val callsUpload = "\\.\\s*upload\\s*\\("; private val callsStart = "\\.\\s*start\\s*\\(\\s*[A-Za-z_]"
+    private val namesTheService = "\\bSendService\\b"
+    private val startsOrUploadsThroughAClient = listOf("print/start", "files/upload", "PrintRequest", "uploadAndPrint", "startPrint", "SDCARD_PRINT_FILE", "\\bM23\\b", "\\bM24\\b", "\\bM32\\b")
+
+    @Test fun thereAreSourcesToRead() { assertTrue(sources.size >= 14); for (known in listOf(sequence, link, service)) assertTrue(known, known in sources) }
 
     @Test fun onlyTheSequenceFileMakesASequenceOrItsLocks() {
-        assertEquals(listOf("StartSequence.kt"), filesWith("StartSequence("))
-        assertEquals(listOf("StartSequence.kt"), filesWith("PrinterLocks("))
+        assertEquals(listOf(sequence), where(makesASequence)); assertEquals(listOf(sequence), where(makesLocks))
     }
 
-    @Test fun onlyTheSendServiceAsksForTheOwner() {
-        assertEquals(listOf("SendService.kt"), filesWith("SendOwner.get("))
-    }
+    @Test fun onlyTheSendServiceAsksForTheOwner() { assertEquals(listOf(service), where(asksForTheOwner)) }
 
-    @Test fun onlyTheSendServiceMakesALinkThatCanUploadAndStart() {
-        assertEquals(listOf("SendService.kt"), filesWith("U1HttpLink(").filter { it != "U1HttpLink.kt" })
-    }
+    @Test fun onlyTheSendServiceMakesALinkThatCanUploadAndStart() { assertEquals(listOf(service), where(makesALink) - link) }
 
-    @Test fun onlyTheSequenceCallsUploadAndStartOnALink() {
-        assertEquals(listOf("StartSequence.kt"), filesWith("link.upload("))
-        assertEquals(listOf("StartSequence.kt"), filesWith("link.start("))
+    @Test fun onlyTheSequenceCallsUploadAndStart() {
+        // Any call of something named upload, or of start with an argument, on anything at all: not only on a value
+        // that happens to be called "link".
+        assertEquals(listOf(sequence), where(callsUpload)); assertEquals(listOf(sequence), where(callsStart))
     }
 
     @Test fun nothingReachesThePrintersOwnStartOrUploadThroughTheCarriedClients() {
-        // The carried printer clients take any path as a command. These are the paths and types that start a print or
-        // put a file on a printer; the companion's controls are pause, resume, stop and emergency stop only.
-        for (text in listOf("print/start", "files/upload", "PrintRequest", "uploadAndPrint", "startPrint", "SDCARD_PRINT_FILE", "M23 ", "M24"))
-            assertEquals("\"$text\" in the companion's own source", emptyList<String>(), filesWith(text).filter { it != "U1HttpLink.kt" })
-        assertEquals(listOf("Controls.kt"), filesWith("PrinterCommand("))
+        // The carried printer clients take any path as a command. These are the paths, types and G-code that start a
+        // print or put a file on a printer; the companion's controls are pause, resume, stop and emergency stop only.
+        for (pattern in startsOrUploadsThroughAClient) assertEquals("$pattern in the companion's own source", emptyList<String>(), where(pattern) - link)
+        assertEquals(listOf("java/com/nozzleitall/companion/Controls.kt"), where("\\bPrinterCommand\\s*\\("))
     }
 
     @Test fun noScreenAsksTheSendServiceYet() {
-        // The gate for starting from the phone (contract section 8a) is not closed. Until it is, nothing on a screen
-        // may ask for a send; the day a screen does, this list is changed on purpose and reviewed.
-        assertEquals(emptyList<String>(), filesWith("SendService.send("))
-        assertEquals(emptyList<String>(), filesWith("SendService.settle("))
-        assertEquals(listOf("SendService.kt"), filesWith("SendService::class"))
+        // The gate for starting from the phone (contract section 8a) is not closed. Until it is, nothing in the app
+        // but the service itself so much as names it; the day a screen does, this is changed on purpose and reviewed.
+        assertEquals(listOf(service), where(namesTheService))
+    }
+
+    @Test fun theseChecksDoSeeWhatTheyAreFor() {
+        // A tripwire, not a proof: it reads text, so code that hides what it does (reflection, a name built from pieces)
+        // would pass. What it is shown to catch is each ordinary way of writing a send in a screen.
+        fun planted(text: String) = mapOf("java/com/nozzleitall/companion/SomeScreen.kt" to text)
+        val caught = listOf(
+            makesASequence to "val s = StartSequence (journal, locks)", makesLocks to "PrinterLocks()", asksForTheOwner to "SendOwner\n    .get(dir, sync)",
+            makesALink to "val l = U1HttpLink(address)", callsUpload to "printer .upload (name, file)", callsUpload to "run { it.upload(name, file) }",
+            callsStart to "p.start(name, options)", callsStart to "p\n  .start( remoteName, o)", namesTheService to "SendService.send(context, a, b, c, d, true, o)",
+            "\\bM24\\b" to "service.command(PrinterCommand(\"go\", \"/printer/gcode/script\", mapOf(\"script\" to \"M24\\n\")))",
+            "\\bM23\\b" to "val g = \"M23\" + name", "print/start" to "post(\"/printer/print/start\")")
+        for ((pattern, text) in caught) assertEquals("$pattern should catch: $text", 1, where(pattern, planted(text)).size)
+        // And what must not trip it: words in comments, and the things the app does do.
+        for (text in listOf("// SendService.send( is the only way", "/* link.upload(x) */ val a = 1", "scope.launch { watch() }", "worker.start()", "val uploadName = \"x\""))
+            for (pattern in listOf(callsUpload, callsStart, namesTheService)) assertEquals("$pattern on: $text", 0, where(pattern, planted(text)).size)
     }
 
     @Test fun onlyAFileInTheAppsOwnStorageIsSent() {
@@ -68,9 +90,19 @@ class OnlyTheOwnerSendsTest {
             assertNotNull(fileRefusal(File(own, "../${other.name}/cube.gcode").path, listOf(own)))
             assertNotNull(fileRefusal(File(own, "missing.gcode").path, listOf(own)))
             assertNotNull(fileRefusal(own.path, listOf(own)))
+            // A link inside the app's storage is refused, whether it points outside or at a file of the app's own.
+            val out = File(own, "link-out.gcode"); Files.createSymbolicLink(out.toPath(), outside.toPath()); assertNotNull(fileRefusal(out.path, listOf(own)))
+            val within = File(own, "link-in.gcode"); Files.createSymbolicLink(within.toPath(), inside.toPath()); assertNotNull(fileRefusal(within.path, listOf(own)))
             // A folder whose name only begins like the app's own is not the app's own.
             val alike = File(own.parentFile, own.name + "x").also { it.mkdirs() }
             try { assertNotNull(fileRefusal(File(alike, "a.gcode").also { it.writeText("G28\n") }.path, listOf(own))) } finally { alike.deleteRecursively() }
         } finally { own.deleteRecursively(); other.deleteRecursively() }
+    }
+
+    @Test fun onlyAnAddressThePrinterClientsWouldUseIsSentTo() {
+        for (ok in listOf("http://192.168.1.50", "http://192.168.1.50:7125", "http://127.0.0.1:7341", "http://100.64.0.9", "https://printer.example.com"))
+            assertNull(ok, addressRefusal(ok))
+        for (bad in listOf("http://printer.example.com", "http://8.8.8.8", "ftp://192.168.1.50", "", "192.168.1.50", "http://user:pw@192.168.1.50", "http://192.168.1.50/?x=1"))
+            assertNotNull(bad, addressRefusal(bad))
     }
 }

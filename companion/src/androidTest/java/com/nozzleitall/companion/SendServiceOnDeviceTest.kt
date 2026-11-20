@@ -53,12 +53,14 @@ class SendServiceOnDeviceTest {
     private fun onScreen() { instrumentation.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     private fun reportOf(id: Long, seconds: Int): SendReport {
         val until = System.currentTimeMillis() + seconds * 1000L
-        while (System.currentTimeMillis() < until) { SendService.latest.value?.takeIf { it.id == id }?.let { return it }; Thread.sleep(200) }
+        while (System.currentTimeMillis() < until) { SendService.reportFor(id)?.let { return it }; Thread.sleep(200) }
         fail("no report for request $id within $seconds seconds"); throw IllegalStateException()
     }
     private fun claimTheJobFolder() {
+        // What an earlier run of these tests left behind (it was stopped before it could tidy) is theirs to take away.
+        if (marker.exists()) jobs.deleteRecursively()
         val records = jobs.listFiles()?.size ?: 0
-        assertTrue("the app's own job folder holds $records records these tests did not make; they are left alone", records == 0 || marker.exists())
+        assertTrue("the app's own job folder holds $records records these tests did not make; they are left alone", records == 0)
         marker.writeText("made by SendServiceOnDeviceTest")
     }
     private fun giveTheJobFolderBack() { if (marker.exists()) { jobs.deleteRecursively(); marker.delete() }; context.filesDir.listFiles { f -> f.name.startsWith("sst-") }?.forEach { it.delete() } }
@@ -88,6 +90,28 @@ class SendServiceOnDeviceTest {
             val report = reportOf(SendService.send(context, sim, "the simulator", "hosts", File("/system/etc/hosts"), true, options), 30)
             assertFalse(report.ok); assertTrue(report.sentence, report.sentence.contains("Nothing was sent"))
             assertEquals(0, state().getInt("startRequests")); assertTrue(journal().loadAll().jobs.isEmpty())
+        } finally { giveTheJobFolderBack() }
+    }
+
+    @Test fun twoRequestsAtOnceAreBothAnsweredAndOnePrintIsStarted() {
+        assumeTrue(phase.isEmpty()); post("/sim/reset"); claimTheJobFolder()
+        try {
+            onScreen()
+            val first = SendService.send(context, sim, "the simulator", "cube.gcode", gcode("sst-cube.gcode"), true, options)
+            val second = SendService.send(context, sim, "the simulator", "other.gcode", gcode("sst-other.gcode"), true, options)
+            val settle = SendService.settle(context, sim)
+            val a = reportOf(first, 90); val b = reportOf(second, 90); val c = reportOf(settle, 90)
+            assertTrue(a.sentence, a.ok); assertFalse(b.sentence, b.ok); assertTrue(c.sentence, c.ok)
+            assertEquals(1, state().getInt("startRequests")); assertEquals(1, state().getInt("startsExecuted"))
+        } finally { giveTheJobFolderBack(); post("/sim/reset") }
+    }
+
+    @Test fun anAddressOutsideTheHomeNetworkIsNotSentTo() {
+        assumeTrue(phase.isEmpty()); post("/sim/reset"); claimTheJobFolder()
+        try {
+            onScreen()
+            val report = reportOf(SendService.send(context, "http://printer.example.com", "elsewhere", "cube.gcode", gcode("sst-cube.gcode"), true, options), 30)
+            assertFalse(report.ok); assertTrue(report.sentence, report.sentence.contains("Nothing was sent")); assertTrue(journal().loadAll().jobs.isEmpty())
         } finally { giveTheJobFolderBack() }
     }
 
