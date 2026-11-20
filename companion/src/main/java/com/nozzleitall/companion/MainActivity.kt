@@ -1,5 +1,7 @@
 package com.nozzleitall.companion
 
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.runtime.DisposableEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -470,6 +472,7 @@ private fun PrinterScreen(printer: SavedPrinter, reading: Reading?, busy: Contro
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AddPrinterScreen(onDone: () -> Unit, add: (String, String, PrinterKind, String) -> String?) {
     var name by rememberSaveable { mutableStateOf("") }
@@ -509,8 +512,10 @@ private fun AddPrinterScreen(onDone: () -> Unit, add: (String, String, PrinterKi
         }
         if (looked && !looking && found.isEmpty() && lookProblem == null) Text("No printer answered. A printer that is off, or on another network, is not found; its address can still be typed in below.", style = MaterialTheme.typography.bodySmall)
         Text("Kind of printer", style = MaterialTheme.typography.labelLarge)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for ((k, label) in OFFERED_KINDS) FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(label) })
+        // The choices go onto a second line when they do not fit on one, as at the largest text size on a small phone:
+        // side by side in one line, the last was squeezed until its name broke in the middle of the word.
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            for ((k, label) in OFFERED_KINDS) FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(label, softWrap = false) })
         }
         OutlinedTextField(address, { address = it; problem = null }, label = { Text("Address") }, singleLine = true, isError = problem != null,
             supportingText = { Text(problem ?: "For example 192.168.1.50, as shown on the printer's own screen.") },
