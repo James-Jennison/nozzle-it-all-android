@@ -1,5 +1,8 @@
 package com.nozzleitall.companion
 
+import androidx.compose.runtime.DisposableEffect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -446,7 +449,37 @@ private fun AddPrinterScreen(onDone: () -> Unit, add: (String, String, PrinterKi
     var key by rememberSaveable { mutableStateOf("") }
     var kind by rememberSaveable { mutableStateOf(OFFERED_KINDS.first().first) }
     var problem by rememberSaveable { mutableStateOf<String?>(null) }
+    // Looking for printers: only when asked, only on Wi-Fi or a cable, and stopped when this screen is left.
+    val context = LocalContext.current
+    var looking by remember { mutableStateOf(false) }
+    var looked by rememberSaveable { mutableStateOf(false) }
+    var found by remember { mutableStateOf(listOf<net.jamesjennison.klippercompanion.DiscoveredPrinter>()) }
+    var lookProblem by rememberSaveable { mutableStateOf<String?>(null) }
+    val stop = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    DisposableEffect(Unit) { onDispose { stop.set(true) } }
+    if (looking) LaunchedEffect(Unit) {
+        val own = HomeScan.ownNetwork(context)
+        val hosts = own?.let { HomeScan.hostsToAsk(it.first, it.second) }
+        if (hosts == null) lookProblem = if (own == null) "This phone is not on Wi-Fi, so there is no home network to look on." else "This phone's network is not a home network, so it is not searched."
+        else { lookProblem = null; found = emptyList(); stop.set(false); withContext(Dispatchers.IO) { HomeScan.scan(hosts, cancelled = stop) { p -> found = (found + p).distinctBy { it.address } } } }
+        looked = true; looking = false
+    }
     Page("Add a printer", back = onDone) {
+        OutlinedButton(onClick = { looking = true }, enabled = !looking, modifier = Modifier.testTag("look")) { Text(if (looking) "Looking on this network" else "Look for printers on this network") }
+        Text("Each address on this phone's Wi-Fi is asked one question that changes nothing. It takes about ten seconds.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        lookProblem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+        for (p in found) {
+            val offered = HomeScan.offered(p)
+            Surface(shape = RoundedCornerShape(16.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth().testTag("found")
+                .clickable(enabled = offered != null, onClickLabel = "Fill in this printer", role = Role.Button) { name = p.name; address = p.address; kind = offered!!; problem = null }) {
+                Column(Modifier.padding(12.dp)) {
+                    Text(p.name, style = MaterialTheme.typography.titleSmall)
+                    Text("${p.detail}, at ${p.address}", style = MaterialTheme.typography.bodySmall)
+                    Text(if (offered != null) "Tap to fill it in below." else "Found, but this app does not show this kind of printer yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        if (looked && !looking && found.isEmpty() && lookProblem == null) Text("No printer answered. A printer that is off, or on another network, is not found; its address can still be typed in below.", style = MaterialTheme.typography.bodySmall)
         Text("Kind of printer", style = MaterialTheme.typography.labelLarge)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for ((k, label) in OFFERED_KINDS) FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(label) })

@@ -14,6 +14,7 @@ import java.net.URL
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
@@ -164,6 +165,20 @@ class SendServiceOnDeviceTest {
             assertTrue(runHeat(service, HeatAction.HEATERS_OFF, 0, null) is ControlResult.Done)
             assertEquals(0.0, targets().getDouble(nozzle), 0.01); assertEquals(0.0, targets().getDouble("heater_bed"), 0.01)
         } finally { service.close(); post("/sim/reset") }
+    }
+
+    @Test fun theSimulatorIsFoundAsAPrinterByItsAnswerOnThisPhone() {
+        assumeTrue(phase.isEmpty())
+        val port = java.net.URL(sim).port
+        // Only this phone's own loopback address is asked, on the simulator's port: no network is searched by this test.
+        val seen = java.util.Collections.synchronizedList(ArrayList<net.jamesjennison.klippercompanion.DiscoveredPrinter>())
+        HomeScan.scan(listOf("127.0.0.1"), listOf(port)) { seen += it }
+        val found = seen.single()
+        assertEquals("127.0.0.1:$port", found.address); assertNotNull(HomeScan.offered(found))
+        // Nothing answers as a printer on a port where nothing listens.
+        seen.clear(); HomeScan.scan(listOf("127.0.0.1"), listOf(9)) { seen += it }; assertTrue(seen.isEmpty())
+        // What this phone's network is: on Wi-Fi it is a home range of a few hundred addresses at most, without the phone itself.
+        HomeScan.ownNetwork(context)?.let { (own, prefix) -> HomeScan.hostsToAsk(own, prefix)?.let { hosts -> assertTrue(hosts.size <= 253); assertFalse(own in hosts) } }
     }
 
     @Test fun theSimulatorsCameraStreamIsReadAsPicturesOnThisPhone() {
