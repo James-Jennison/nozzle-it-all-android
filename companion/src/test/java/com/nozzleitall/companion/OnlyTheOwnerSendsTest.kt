@@ -56,8 +56,8 @@ class OnlyTheOwnerSendsTest {
         // The carried printer clients take any path as a command. These are the paths, types and G-code that start a
         // print or put a file on a printer; the companion's controls are pause, resume, stop and emergency stop only.
         for (pattern in startsOrUploadsThroughAClient) assertEquals("$pattern in the companion's own source", emptyList<String>(), where(pattern) - link)
-        // Commands are made in two places only: pause, resume, stop and emergency stop; and the temperature controls.
-        assertEquals(listOf("java/com/nozzleitall/companion/Controls.kt", "java/com/nozzleitall/companion/HeatControls.kt"), where("\\bPrinterCommand\\s*\\("))
+        // Commands are made in three places only: pause, resume, stop and emergency stop; the temperature controls; and print speed.
+        assertEquals(listOf("java/com/nozzleitall/companion/Controls.kt", "java/com/nozzleitall/companion/HeatControls.kt", "java/com/nozzleitall/companion/SpeedControl.kt"), where("\\bPrinterCommand\\s*\\("))
     }
 
     @Test fun noScreenAsksTheSendServiceYet() {

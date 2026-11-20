@@ -151,12 +151,14 @@ class PrintersViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Reads the printer's heaters every few seconds for as long as the caller stays active. */
-    suspend fun heat(printer: SavedPrinter, show: (HeatFacts?) -> Unit) = withContext(Dispatchers.IO) {
-        val service = try { serviceFor(printer) } catch (e: IllegalArgumentException) { show(null); return@withContext }
+    suspend fun heat(printer: SavedPrinter, show: (HeatFacts?, net.jamesjennison.klippercompanion.SpeedFlowStatus?) -> Unit) = withContext(Dispatchers.IO) {
+        val service = try { serviceFor(printer) } catch (e: IllegalArgumentException) { show(null, null); return@withContext }
         try {
             while (kotlin.coroutines.coroutineContext.isActive) {
                 val facts = try { readHeat(service) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
-                if (kotlin.coroutines.coroutineContext.isActive) show(facts)
+                // The speed is read only while a print is under way: it is only then that it is shown.
+                val speed = if (facts?.inPrint == true) try { service.speedFlowStatus() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null } else null
+                if (kotlin.coroutines.coroutineContext.isActive) show(facts, speed)
                 delay(4000)
             }
         } finally { try { service.close() } catch (_: Exception) { } }
@@ -177,6 +179,23 @@ class PrintersViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } finally { _state.update { it.copy(heating = it.heating - printerId) } }
             // An accepted control needs no notice: the temperatures on screen follow. Anything else is said.
+            if (result !is ControlResult.Done) _state.update { it.copy(notice = "${printer.label}: ${result.sentence}") }
+        }
+    }
+
+    /** Sets the print speed of the print the person was asked about. */
+    fun speedControl(printerId: String, percent: Int, shown: PrinterSnapshot?) {
+        val printer = _state.value.printers.firstOrNull { it.id == printerId } ?: return
+        var taken = false
+        _state.update { if (printerId in it.heating) it else { taken = true; it.copy(heating = it.heating + printerId) } }
+        if (!taken) return
+        viewModelScope.launch {
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    val service = try { serviceFor(printer) } catch (e: IllegalArgumentException) { return@withContext ControlResult.NotSent(plainError(e)) }
+                    try { runSpeed(service, percent, shown) } finally { try { service.close() } catch (_: Exception) { } }
+                }
+            } finally { _state.update { it.copy(heating = it.heating - printerId) } }
             if (result !is ControlResult.Done) _state.update { it.copy(notice = "${printer.label}: ${result.sentence}") }
         }
     }

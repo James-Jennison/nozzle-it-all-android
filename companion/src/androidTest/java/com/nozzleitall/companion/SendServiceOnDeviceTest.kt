@@ -15,6 +15,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
@@ -179,6 +180,26 @@ class SendServiceOnDeviceTest {
         seen.clear(); HomeScan.scan(listOf("127.0.0.1"), listOf(9)) { seen += it }; assertTrue(seen.isEmpty())
         // What this phone's network is: on Wi-Fi it is a home range of a few hundred addresses at most, without the phone itself.
         HomeScan.ownNetwork(context)?.let { (own, prefix) -> HomeScan.hostsToAsk(own, prefix)?.let { hosts -> assertTrue(hosts.size <= 253); assertFalse(own in hosts) } }
+    }
+
+    @Test fun printSpeedIsChangedDuringAPrintOnTheSimulatorAndNotOnAnIdleOne() {
+        assumeTrue(phase.isEmpty()); post("/sim/reset")
+        val service = net.jamesjennison.klippercompanion.Moonraker(sim, "")
+        try {
+            // Idle: not sent.
+            val idle = runSpeed(service, 120, service.snapshot())
+            assertTrue(idle.sentence, idle is ControlResult.NotSent)
+            // A print, started on the simulator as if at the printer's own screen.
+            assertNull(U1HttpLink(sim).upload("sst-speed.gcode", gcode("sst-speed.gcode")))
+            post("/sim/play", """{"name":"sst-speed.gcode"}""")
+            val printing = service.snapshot(); assertEquals("printing", printing.state)
+            // The simulator must be one that reports its configuration and keeps a speed factor (the companion's own copy).
+            assumeTrue("this simulator does not report a print speed", speedPercent(service.speedFlowStatus()) != null && service.speedFlowStatus().noMacroOverride)
+            val done = runSpeed(service, 120, printing); assertTrue(done.sentence, done is ControlResult.Done)
+            assumeTrue("this simulator does not keep the speed it is given", speedPercent(service.speedFlowStatus()) == 120)
+            assertTrue(runSpeed(service, 151, printing) is ControlResult.NotSent); assertEquals(120, speedPercent(service.speedFlowStatus()))
+            assertTrue(runSpeed(service, 100, printing) is ControlResult.Done); assertEquals(100, speedPercent(service.speedFlowStatus()))
+        } finally { service.close(); post("/sim/reset") }
     }
 
     @Test fun theSimulatorsCameraStreamIsReadAsPicturesOnThisPhone() {

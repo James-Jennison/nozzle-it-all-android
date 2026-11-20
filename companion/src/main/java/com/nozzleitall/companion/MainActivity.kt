@@ -347,7 +347,9 @@ private fun degrees(value: Double?): String = value?.let { "${Math.round(it)} °
 private fun HeatCard(printer: SavedPrinter, shown: net.jamesjennison.klippercompanion.PrinterSnapshot?, model: PrintersViewModel) {
     val owner = LocalLifecycleOwner.current
     var facts by remember(printer.id) { mutableStateOf<HeatFacts?>(null) }
-    LaunchedEffect(printer, owner) { owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { model.heat(printer) { facts = it } } }
+    var speed by remember(printer.id) { mutableStateOf<net.jamesjennison.klippercompanion.SpeedFlowStatus?>(null) }
+    LaunchedEffect(printer, owner) { owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { model.heat(printer) { h, s -> facts = h; speed = s } } }
+    var settingSpeed by rememberSaveable(printer.id) { mutableStateOf(false) }
     val busy = printer.id in model.state.collectAsStateWithLifecycle().value.heating
     var setting by rememberSaveable(printer.id) { mutableStateOf<HeatAction?>(null) }
     var typed by rememberSaveable(printer.id) { mutableStateOf("") }
@@ -374,9 +376,27 @@ private fun HeatCard(printer: SavedPrinter, shown: net.jamesjennison.klippercomp
                 Text(if (target == 0) "Switch off" else if (f.inPrint) "Change this print" else "Set") } },
             dismissButton = { TextButton(onClick = { setting = null }) { Text("Cancel") } })
     }
+    val speedNow = speedPercent(speed)
+    if (settingSpeed) speed?.let { status ->
+        val percent = typed.trim().toIntOrNull()
+        val judged = percent?.let { judgeSpeed(status, it) }
+        AlertDialog(onDismissRequest = { settingSpeed = false },
+            title = { Text("Print speed") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(typed, { typed = it.filter(Char::isDigit).take(3) }, label = { Text("Percent") }, singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number), modifier = Modifier.testTag("speed-field"))
+                    Text("From $SPEED_LOWEST to $SPEED_HIGHEST. 100 is the speed the file was made for.", style = MaterialTheme.typography.bodySmall)
+                    Text("This changes the print that is ${if (f.printState == "paused") "paused" else "running"}: ${file?.substringAfterLast('/') ?: "file not named"}.", style = MaterialTheme.typography.bodySmall)
+                    (judged as? SpeedJudgement.No)?.let { Text(it.sentence, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                }
+            },
+            confirmButton = { TextButton(enabled = judged is SpeedJudgement.Allowed, onClick = { settingSpeed = false; model.speedControl(printer.id, percent ?: 100, asked) }, modifier = Modifier.testTag("speed-set")) { Text("Change this print") } },
+            dismissButton = { TextButton(onClick = { settingSpeed = false }) { Text("Cancel") } })
+    }
     Surface(shape = RoundedCornerShape(20.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth().testTag("heat-card")) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Temperatures", style = MaterialTheme.typography.titleSmall)
+            Text(if (f.inPrint && speedNow != null) "Temperatures and speed" else "Temperatures", style = MaterialTheme.typography.titleSmall)
             for ((action, name) in listOf(HeatAction.SET_NOZZLE to "Nozzle", HeatAction.SET_BED to "Bed")) {
                 val heater = f.of(action) ?: continue
                 // A printer with several toolheads: say which one this is, counting from one as its own screen does.
@@ -391,6 +411,14 @@ private fun HeatCard(printer: SavedPrinter, shown: net.jamesjennison.klippercomp
                 }
             }
             if (f.of(HeatAction.SET_BED) == null) Text("This printer reports no heated bed.", style = MaterialTheme.typography.bodySmall)
+            // Only while a print is under way, and only when the printer says what its speed is.
+            if (f.inPrint && speedNow != null) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Print speed: $speedNow%")
+                    Text("Of the speed the file was made for", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                OutlinedButton(onClick = { typed = speedNow.toString(); settingSpeed = true }, enabled = !busy && f.ready, modifier = Modifier.testTag("speed-change")) { Text("Change") }
+            }
             // Light by the desktop's rule: it only cools an idle printer, so it is sent at once.
             if (judgeHeat(HeatAction.HEATERS_OFF, f) is HeatJudgement.Allowed && listOfNotNull(f.nozzle, f.bed).any { (it.target ?: 0.0) > 0.0 })
                 OutlinedButton(onClick = { model.heatControl(printer.id, HeatAction.HEATERS_OFF, 0, null) }, enabled = !busy, modifier = Modifier.testTag("heat-off")) { Text("Heaters off") }
