@@ -162,16 +162,18 @@ class PrintersViewModel(app: Application) : AndroidViewModel(app) {
         } finally { try { service.close() } catch (_: Exception) { } }
     }
 
-    /** Sends one temperature control. [shownFile] is the print the person was asked about, when one was running. */
-    fun heatControl(printerId: String, action: HeatAction, target: Int, shownFile: String?) {
+    /** Sends one temperature control. [shown] is the reading the person was asked on, which names the print when one was running. */
+    fun heatControl(printerId: String, action: HeatAction, target: Int, shown: PrinterSnapshot?) {
         val printer = _state.value.printers.firstOrNull { it.id == printerId } ?: return
-        if (printerId in _state.value.heating) return
-        _state.update { it.copy(heating = it.heating + printerId) }
+        // One at a time per printer: taken and checked in one step, so two presses cannot both get through.
+        var taken = false
+        _state.update { if (printerId in it.heating) it else { taken = true; it.copy(heating = it.heating + printerId) } }
+        if (!taken) return
         viewModelScope.launch {
             val result = try {
                 withContext(Dispatchers.IO) {
                     val service = try { serviceFor(printer) } catch (e: IllegalArgumentException) { return@withContext ControlResult.NotSent(plainError(e)) }
-                    try { runHeat(service, action, target, shownFile) } finally { try { service.close() } catch (_: Exception) { } }
+                    try { runHeat(service, action, target, shown) } finally { try { service.close() } catch (_: Exception) { } }
                 }
             } finally { _state.update { it.copy(heating = it.heating - printerId) } }
             // An accepted control needs no notice: the temperatures on screen follow. Anything else is said.

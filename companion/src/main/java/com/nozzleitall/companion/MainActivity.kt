@@ -348,6 +348,7 @@ private fun HeatCard(printer: SavedPrinter, shown: net.jamesjennison.klippercomp
     var typed by rememberSaveable(printer.id) { mutableStateOf("") }
     val f = facts ?: return
     val file = shown?.filename?.takeIf { f.inPrint }
+    val asked = shown?.takeIf { f.inPrint }
     setting?.let { action ->
         val heater = f.of(action)
         val target = typed.trim().toIntOrNull()
@@ -364,7 +365,7 @@ private fun HeatCard(printer: SavedPrinter, shown: net.jamesjennison.klippercomp
                     (judged as? HeatJudgement.No)?.let { Text(it.sentence, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                 }
             },
-            confirmButton = { TextButton(enabled = judged is HeatJudgement.Allowed, onClick = { setting = null; model.heatControl(printer.id, action, target ?: 0, file) }, modifier = Modifier.testTag("heat-set")) {
+            confirmButton = { TextButton(enabled = judged is HeatJudgement.Allowed, onClick = { setting = null; model.heatControl(printer.id, action, target ?: 0, asked) }, modifier = Modifier.testTag("heat-set")) {
                 Text(if (target == 0) "Switch off" else if (f.inPrint) "Change this print" else "Set") } },
             dismissButton = { TextButton(onClick = { setting = null }) { Text("Cancel") } })
     }

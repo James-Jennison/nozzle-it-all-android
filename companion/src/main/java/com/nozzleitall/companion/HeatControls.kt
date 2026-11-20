@@ -7,6 +7,7 @@ import net.jamesjennison.klippercompanion.HeaterControls
 import net.jamesjennison.klippercompanion.HeaterStatus
 import net.jamesjennison.klippercompanion.PrinterCommand
 import net.jamesjennison.klippercompanion.PrinterService
+import net.jamesjennison.klippercompanion.PrinterSnapshot
 
 /**
  * The temperature controls, judged as NIA Desktop judges them (U1Controls::judge in the desktop's source):
@@ -83,21 +84,34 @@ fun readHeat(service: PrinterService): HeatFacts {
 }
 
 /**
- * Runs one temperature control, blocking. It is judged against a reading taken now, not the one on screen. During a
- * print it is sent only if the printer is still on [shownFile], the print the question named.
+ * Whether [now] is still the print that [shown] was when the person was asked. The file's name alone is not enough: the
+ * same file can be printed again. The printer's count of seconds printed only goes up within one print and starts again
+ * with the next, so a count that has gone down is another print. A printer that gives no count is told by the name.
  */
-fun runHeat(service: PrinterService, action: HeatAction, target: Int, shownFile: String?): ControlResult {
+fun samePrintStill(shown: PrinterSnapshot?, now: PrinterSnapshot): Boolean {
+    if (shown == null || shown.filename.isBlank() || shown.filename != now.filename) return false
+    val before = shown.printDuration?.takeIf { it.isFinite() }; val after = now.printDuration?.takeIf { it.isFinite() }
+    return before == null || after == null || after >= before - SAME_PRINT_SECONDS
+}
+
+/**
+ * Runs one temperature control, blocking. It is judged against a reading taken now, not the one on screen, and the
+ * printer's state is read once more just before the command, so that the question that was asked is the question
+ * that applies: during a print it is sent only if the printer is still on [shown], the print the question named; and
+ * what was allowed on an idle printer is not sent into a print that has begun since.
+ */
+fun runHeat(service: PrinterService, action: HeatAction, target: Int, shown: PrinterSnapshot?): ControlResult {
     val facts = try { readHeat(service) } catch (e: Exception) { return ControlResult.NotSent("${plainError(e)} Nothing was sent.") }
-    when (val judged = judgeHeat(action, facts, target)) {
-        is HeatJudgement.No -> return ControlResult.NotSent("${judged.sentence} Nothing was sent.")
-        is HeatJudgement.Allowed -> if (judged.risk == HeatRisk.CONFIRM_DURING_PRINT) {
-            // The question named a print. If the printer is on another one now, or the question was asked of an idle
-            // printer, the person has not agreed to change this print.
-            val now = try { service.snapshot().filename } catch (e: Exception) { return ControlResult.NotSent("${plainError(e)} Nothing was sent.") }
-            if (shownFile.isNullOrBlank() || now != shownFile)
-                return ControlResult.NotSent("The printer is now on another print than the one you were asked about, so nothing was sent. Look again.")
-        }
+    val judged = when (val j = judgeHeat(action, facts, target)) {
+        is HeatJudgement.No -> return ControlResult.NotSent("${j.sentence} Nothing was sent.")
+        is HeatJudgement.Allowed -> j
     }
+    val now = try { service.snapshot() } catch (e: Exception) { return ControlResult.NotSent("${plainError(e)} Nothing was sent.") }
+    val printingNow = now.state == "printing" || now.state == "paused"
+    if (judged.risk == HeatRisk.CONFIRM_DURING_PRINT) {
+        if (!printingNow || !samePrintStill(shown?.takeIf { it.state == "printing" || it.state == "paused" }, now))
+            return ControlResult.NotSent("The printer is no longer on the print you were asked about, so nothing was sent. Look again.")
+    } else if (printingNow) return ControlResult.NotSent("A print has begun on the printer since, so nothing was sent. Look again.")
     val what = when (action) {
         HeatAction.HEATERS_OFF -> "Heaters off"
         HeatAction.SET_NOZZLE -> if (target == 0) "Nozzle off" else "Nozzle to $target °C"

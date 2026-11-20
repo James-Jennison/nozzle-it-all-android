@@ -61,10 +61,10 @@ class HeatControlsTest {
         try { heatScript(HeatAction.SET_NOZZLE, facts(nozzle = heater("extruder TARGET=300\nM112", active = "extruder TARGET=300\nM112")), 200); throw AssertionError("a made-up heater name was put into a command") } catch (e: IllegalArgumentException) { }
     }
 
-    private class Fake(var state: String = "standby", var file: String = "", var active: String = "extruder", var bed: Boolean = true, val refuse: Boolean = false, val lose: Boolean = false, var down: Boolean = false) : PrinterService {
+    private class Fake(var state: String = "standby", var file: String = "", var active: String = "extruder", var bed: Boolean = true, val refuse: Boolean = false, val lose: Boolean = false, var down: Boolean = false, var seconds: Double? = null, var snapState: String? = null) : PrinterService {
         val sent = mutableListOf<String>()
         override val address = "http://127.0.0.1/"
-        override fun snapshot(): PrinterSnapshot = if (down) throw IOException("down") else PrinterSnapshot(true, state, file)
+        override fun snapshot(): PrinterSnapshot = if (down) throw IOException("down") else PrinterSnapshot(true, snapState ?: state, file, printDuration = seconds)
         override fun catalog() = Catalog(emptyList(), emptyList(), emptyList(), emptyList())
         override fun image(camera: Camera) = ByteArray(0)
         override fun heaterStatus(heater: String): HeaterStatus {
@@ -91,12 +91,29 @@ class HeatControlsTest {
         val began = Fake(state = "printing", file = "a.gcode"); assertTrue(runHeat(began, HeatAction.HEATERS_OFF, 0, null) is ControlResult.NotSent); assertTrue(began.sent.isEmpty())
     }
 
+    private fun shown(file: String, seconds: Double? = null, state: String = "printing") = PrinterSnapshot(true, state, file, printDuration = seconds)
+
     @Test fun duringAPrintItIsSentOnlyForThePrintThatWasAskedAbout() {
-        val same = Fake(state = "printing", file = "a.gcode"); assertTrue(runHeat(same, HeatAction.SET_NOZZLE, 230, "a.gcode") is ControlResult.Done); assertEquals(1, same.sent.size)
-        val other = Fake(state = "printing", file = "b.gcode"); val r = runHeat(other, HeatAction.SET_NOZZLE, 230, "a.gcode")
-        assertTrue(r is ControlResult.NotSent && r.sentence.contains("another print")); assertTrue(other.sent.isEmpty())
+        val same = Fake(state = "printing", file = "a.gcode", seconds = 130.0); assertTrue(runHeat(same, HeatAction.SET_NOZZLE, 230, shown("a.gcode", 100.0)) is ControlResult.Done); assertEquals(1, same.sent.size)
+        val other = Fake(state = "printing", file = "b.gcode"); val r = runHeat(other, HeatAction.SET_NOZZLE, 230, shown("a.gcode"))
+        assertTrue(r is ControlResult.NotSent && r.sentence.contains("no longer on the print")); assertTrue(other.sent.isEmpty())
+        // The same file, printed again: its count of seconds has started over.
+        val again = Fake(state = "printing", file = "a.gcode", seconds = 12.0); assertTrue(runHeat(again, HeatAction.SET_NOZZLE, 230, shown("a.gcode", 3000.0)) is ControlResult.NotSent); assertTrue(again.sent.isEmpty())
+        // A printer that gives no count is told by the name.
+        val noCount = Fake(state = "paused", file = "a.gcode"); assertTrue(runHeat(noCount, HeatAction.SET_BED, 60, shown("a.gcode", 500.0, "paused")) is ControlResult.Done)
         // Asked of an idle printer, so no print was named: a print that began meanwhile is not changed.
         val began = Fake(state = "paused", file = "a.gcode"); assertTrue(runHeat(began, HeatAction.SET_BED, 60, null) is ControlResult.NotSent); assertTrue(began.sent.isEmpty())
+        val idleShown = Fake(state = "printing", file = "a.gcode"); assertTrue(runHeat(idleShown, HeatAction.SET_BED, 60, shown("a.gcode", state = "standby")) is ControlResult.NotSent)
+        assertTrue(samePrintStill(shown("a.gcode", 100.0), shown("a.gcode", 100.0))); assertTrue(!samePrintStill(shown("", 1.0), shown("", 2.0))); assertTrue(!samePrintStill(null, shown("a.gcode")))
+    }
+
+    @Test fun whatWasAllowedOnAnIdlePrinterIsNotSentIntoAPrintThatBeganInTheMeantime() {
+        // The heaters were read on an idle printer; by the read just before the command, a print is running.
+        for ((action, target) in listOf(HeatAction.HEATERS_OFF to 0, HeatAction.SET_NOZZLE to 0, HeatAction.SET_BED to 60)) {
+            val f = Fake(state = "standby", file = "a.gcode", snapState = "printing")
+            val r = runHeat(f, action, target, null)
+            assertTrue("$action", r is ControlResult.NotSent && r.sentence.contains("A print has begun")); assertTrue(f.sent.isEmpty())
+        }
     }
 
     @Test fun anErrorAnswerAndALostAnswerAreSaidAsWhatTheyAreAndNothingIsSentAgain() {
