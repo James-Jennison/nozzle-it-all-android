@@ -151,7 +151,7 @@ fun CompanionApp(model: PrintersViewModel = viewModel()) {
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
     val open = state.printers.firstOrNull { it.id == openId }
     state.notice?.let { notice ->
-        AlertDialog(onDismissRequest = model::clearNotice, confirmButton = { TextButton(onClick = model::clearNotice) { Text("OK") } }, text = { Text(notice) })
+        AlertDialog(onDismissRequest = model::clearNotice, confirmButton = { TextButton(onClick = model::clearNotice) { Text("OK") } }, text = { Text(notice, Modifier.verticalScroll(rememberScrollState())) })
     }
     when {
         adding -> { BackHandler { adding = false }; AddPrinterScreen(state.printers, onDone = { adding = false }, add = model::add) }
@@ -367,7 +367,8 @@ private fun HeatCard(printer: SavedPrinter, shown: net.jamesjennison.klippercomp
         AlertDialog(onDismissRequest = { setting = null },
             title = { Text(if (action == HeatAction.SET_NOZZLE) "Nozzle temperature" else "Bed temperature") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // The words scroll: on a small screen, such as a folding phone's outer one, the last of them was cut off.
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(typed, { typed = it.filter(Char::isDigit).take(3) }, label = { Text("Degrees Celsius") }, singleLine = true,
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number), modifier = Modifier.testTag("heat-field"))
                     Text(if (range != null) "0 switches it off. Otherwise ${range.first} to ${range.last} °C, which is what this printer allows." else "The printer does not report this heater's limits.", style = MaterialTheme.typography.bodySmall)
@@ -386,7 +387,8 @@ private fun HeatCard(printer: SavedPrinter, shown: net.jamesjennison.klippercomp
         AlertDialog(onDismissRequest = { settingSpeed = false },
             title = { Text("Print speed") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // The words scroll: on a small screen, such as a folding phone's outer one, the last of them was cut off.
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(typed, { typed = it.filter(Char::isDigit).take(3) }, label = { Text("Percent") }, singleLine = true,
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number), modifier = Modifier.testTag("speed-field"))
                     Text("From $SPEED_LOWEST to $SPEED_HIGHEST. 100 is the speed the file was made for. If the file itself changes the speed further on, that replaces this.", style = MaterialTheme.typography.bodySmall)
@@ -438,14 +440,14 @@ private fun PrinterScreen(printer: SavedPrinter, reading: Reading?, busy: Contro
     var asked by remember { mutableStateOf<net.jamesjennison.klippercompanion.PrinterSnapshot?>(null) }
     if (confirming) AlertDialog(onDismissRequest = { confirming = false },
         title = { Text("Remove ${printer.label}?") },
-        text = { Text("This removes the printer and its saved key from this phone. Nothing is sent to the printer.") },
+        text = { Text("This removes the printer and its saved key from this phone. Nothing is sent to the printer.", Modifier.verticalScroll(rememberScrollState())) },
         confirmButton = { TextButton(onClick = { confirming = false; remove() }) { Text("Remove") } },
         dismissButton = { TextButton(onClick = { confirming = false }) { Text("Keep") } })
     asking?.let { control ->
         AlertDialog(onDismissRequest = { asking = null },
             title = { Text(if (control == Control.STOP) "Stop this print?" else "Emergency stop?") },
             text = { Text(if (control == Control.STOP) "The print on ${printer.label} is cancelled and cannot be continued."
-                else "${printer.label} halts at once: heaters and motors off. It needs a firmware restart before it can be used again.") },
+                else "${printer.label} halts at once: heaters and motors off. It needs a firmware restart before it can be used again.", Modifier.verticalScroll(rememberScrollState())) },
             confirmButton = { TextButton(onClick = { asking = null; model.control(printer.id, control, asked) }) { Text(control.label) } },
             dismissButton = { TextButton(onClick = { asking = null }) { Text(if (control == Control.STOP) "Keep printing" else "Cancel") } })
     }
