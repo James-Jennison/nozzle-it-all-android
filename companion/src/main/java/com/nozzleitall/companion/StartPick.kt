@@ -1,0 +1,154 @@
+package com.nozzleitall.companion
+
+import com.nozzleitall.companion.jobs.Blocker
+import com.nozzleitall.companion.jobs.GcodeFacts
+import com.nozzleitall.companion.jobs.SendThread
+import com.nozzleitall.companion.jobs.U1_STATUS_QUERY
+import com.nozzleitall.companion.jobs.U1_TOOLHEADS
+import com.nozzleitall.companion.jobs.readGcodeFacts
+import com.nozzleitall.companion.jobs.u1StartBlocker
+import com.nozzleitall.companion.jobs.u1StatusOf
+import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Choosing a file that is already on the printer and getting it ready to start: the list is read, the chosen file is
+ * fetched into the app's own storage, read, and checked against the printer as it is now. Everything here reads. The
+ * start itself is the send service's, and only it sends.
+ */
+data class PrinterFile(val name: String, val bytes: Long, val modifiedSeconds: Double)
+
+/** A file larger than this is not fetched to the phone. */
+const val MAX_FETCH_BYTES = 768L * 1024 * 1024
+const val MAX_LISTED = 500
+
+/** The printer's own list of G-code files, newest first. Names that are not plain, and anything that is not G-code, are left out. */
+fun parsePrinterFiles(answer: String): List<PrinterFile>? {
+    val list = try { JSONObject(answer).opt("result") as? JSONArray } catch (e: Exception) { null } ?: return null
+    val files = ArrayList<PrinterFile>()
+    for (i in 0 until list.length()) {
+        val o = list.opt(i) as? JSONObject ?: continue
+        val name = o.opt("path") as? String ?: continue
+        val bytes = (o.opt("size") as? Number)?.toLong() ?: continue
+        val modified = (o.opt("modified") as? Number)?.toDouble()?.takeIf { it.isFinite() } ?: 0.0
+        if (!plainFileName(name) || !name.lowercase().endsWith(".gcode") || bytes <= 0) continue
+        files += PrinterFile(name, bytes, modified)
+    }
+    return files.sortedWith(compareByDescending<PrinterFile> { it.modifiedSeconds }.thenBy { it.name }).take(MAX_LISTED)
+}
+
+/** A name this app will ask the printer for: no control or invisible characters, no climbing, not hidden, not over-long. */
+fun plainFileName(name: String): Boolean =
+    name.isNotEmpty() && name.length <= 300 && name.none { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() || it == '\\' } &&
+        name.split('/').all { it.isNotEmpty() && it != "." && it != ".." && !it.startsWith(".") }
+
+fun sizeWords(bytes: Long): String = when {
+    bytes >= 1024L * 1024 * 1024 -> "%.1f GB".format(java.util.Locale.ENGLISH, bytes / (1024.0 * 1024 * 1024))
+    bytes >= 1024 * 1024 -> "%.1f MB".format(java.util.Locale.ENGLISH, bytes / (1024.0 * 1024))
+    bytes >= 1024 -> "${bytes / 1024} KB"
+    else -> "$bytes bytes"
+}
+
+/**
+ * Which of the file's filaments the print uses, from the slicer's own line "; filament used [g] = a,b,c" (or [mm]).
+ * Null when the file has no such line, or one that cannot be read plainly: then nothing is assumed unused.
+ */
+fun filamentsUsed(lines: Sequence<String>): List<Boolean>? {
+    var grams: List<Boolean>? = null; var mm: List<Boolean>? = null
+    for (line in lines) {
+        if (!line.startsWith("; filament used [")) continue
+        val unit = line.substringAfter('[').substringBefore(']'); if (unit != "g" && unit != "mm") continue
+        val values = line.substringAfter('=', "").split(',').map { it.trim().toDoubleOrNull()?.takeIf { v -> v.isFinite() && v >= 0 } }
+        val read = if (values.isEmpty() || values.any { it == null }) null else values.map { it!! > 0 }
+        if (unit == "g") grams = read else mm = read
+    }
+    // A filament counts as used if either line says so: the weight is 0 for a filament with no density set.
+    val a = grams; val b = mm
+    return when { a == null -> b; b == null || b.size != a.size -> a; else -> a.indices.map { a[it] || b[it] } }
+}
+
+/**
+ * The first offer of which toolhead prints each filament: filament N on toolhead N. A filament the file does not use
+ * is -1. A used filament beyond the printer's toolheads has no offer (null) and must be chosen by the person.
+ * With [used] unknown, every filament the file was sliced for is taken to be used.
+ */
+fun offeredToolheads(used: List<Boolean>?, slicedFor: Int): List<Int?> {
+    val uses = used ?: List(slicedFor) { true }
+    return uses.mapIndexed { i, u -> if (!u) -1 else if (i < U1_TOOLHEADS) i else null }
+}
+
+/** What was learned about a fetched file. */
+class PickedFile(val file: File, val name: String, val facts: GcodeFacts, val used: List<Boolean>?)
+
+fun readPicked(file: File, name: String): PickedFile {
+    val facts = file.inputStream().use { readGcodeFacts(it) }
+    val used = file.bufferedReader(Charsets.ISO_8859_1).useLines { filamentsUsed(it) }
+    return PickedFile(file, name, facts, used)
+}
+
+/** Reads from one printer, each call one request that changes nothing on it. */
+class PrinterFiles(address: String, private val apiKey: String = "", private val connectMillis: Int = 8_000, private val readMillis: Int = 30_000) {
+    private val base = address.trimEnd('/').let { if (it.contains("://")) it else "http://$it" }
+
+    private fun open(path: String): HttpURLConnection {
+        check(!SendThread.isScreenThread()) { "A printer is not read on the thread that draws the screen." }
+        val http = URL(base + path).openConnection() as HttpURLConnection
+        http.requestMethod = "GET"; http.instanceFollowRedirects = false; http.connectTimeout = connectMillis; http.readTimeout = readMillis
+        if (apiKey.isNotEmpty()) http.setRequestProperty("X-Api-Key", apiKey)
+        return http
+    }
+
+    private fun text(path: String, most: Int): String {
+        val http = open(path)
+        try {
+            if (http.responseCode != 200) throw IOException("The printer answered ${http.responseCode}.")
+            val out = java.io.ByteArrayOutputStream()
+            http.inputStream.use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) { val n = input.read(buffer); if (n < 0) break; out.write(buffer, 0, n); if (out.size() > most) throw IOException("The printer's answer was too long to read.") }
+            }
+            return String(out.toByteArray(), Charsets.UTF_8)
+        } finally { http.disconnect() }
+    }
+
+    fun list(): List<PrinterFile> = parsePrinterFiles(text("/server/files/list?root=gcodes", 4 * 1024 * 1024)) ?: throw IOException("The printer's list of files could not be read.")
+
+    /** The printer's state as the start check reads it; null when it gave none. */
+    fun status(): JSONObject? = try { u1StatusOf(text(U1_STATUS_QUERY, 1024 * 1024)) } catch (e: IOException) { null }
+
+    /**
+     * Fetches [wanted] into [into], which must be in the app's own storage. Written beside it first and moved into
+     * place only when every byte the list promised has arrived, so a part of a file is never left under its name.
+     */
+    fun fetch(wanted: PrinterFile, into: File, progress: (Long) -> Unit = {}) {
+        if (!plainFileName(wanted.name)) throw IOException("That file's name is not one this app asks for.")
+        if (wanted.bytes > MAX_FETCH_BYTES) throw IOException("That file is ${sizeWords(wanted.bytes)}, which is more than this phone fetches (${sizeWords(MAX_FETCH_BYTES)}).")
+        val path = "/server/files/gcodes/" + wanted.name.split('/').joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+        val part = File(into.parentFile, into.name + ".part")
+        val http = open(path)
+        try {
+            if (http.responseCode != 200) throw IOException("The printer answered ${http.responseCode} for that file.")
+            var got = 0L
+            http.inputStream.use { input -> part.outputStream().use { out ->
+                val buffer = ByteArray(256 * 1024)
+                while (true) {
+                    if (Thread.currentThread().isInterrupted) throw IOException("Stopped.")
+                    val n = input.read(buffer); if (n < 0) break
+                    got += n; if (got > wanted.bytes) throw IOException("The printer sent more than the file's listed size. It may have changed; look again.")
+                    out.write(buffer, 0, n); progress(got)
+                }
+                out.fd.sync()
+            } }
+            if (got != wanted.bytes) throw IOException("Only ${sizeWords(got)} of ${sizeWords(wanted.bytes)} arrived.")
+            if (!part.renameTo(into)) throw IOException("The file could not be kept on this phone.")
+        } finally { http.disconnect(); part.delete() }
+    }
+}
+
+/** The check the send itself makes, made early so the person sees a refusal before pressing anything. Reads only. */
+fun earlyBlocker(picked: PickedFile, status: JSONObject?, toolheads: List<Int>): Blocker = u1StartBlocker(picked.facts, status, toolheads, true)

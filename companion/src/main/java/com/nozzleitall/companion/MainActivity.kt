@@ -65,6 +65,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import com.nozzleitall.companion.jobs.u1BlockerSentence
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -149,6 +152,7 @@ fun CompanionApp(model: PrintersViewModel = viewModel()) {
     LaunchedEffect(model, owner) { owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { model.watch() } }
     var adding by rememberSaveable { mutableStateOf(false) }
     var history by rememberSaveable { mutableStateOf(false) }
+    var filesOf by rememberSaveable { mutableStateOf<String?>(null) }
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
     val open = state.printers.firstOrNull { it.id == openId }
     state.notice?.let { notice ->
@@ -157,7 +161,8 @@ fun CompanionApp(model: PrintersViewModel = viewModel()) {
     when {
         history -> { BackHandler { history = false }; HistoryScreen(state.printers, back = { history = false }) }
         adding -> { BackHandler { adding = false }; AddPrinterScreen(state.printers, onDone = { adding = false }, add = model::add) }
-        open != null -> { BackHandler { openId = null }; PrinterScreen(open, state.readings[open.id], state.busy[open.id], model, back = { openId = null }, remove = { model.remove(open.id); openId = null }) }
+        open != null && filesOf == open.id -> { BackHandler { filesOf = null }; PrinterFilesScreen(open, back = { filesOf = null }) }
+        open != null -> { BackHandler { openId = null }; PrinterScreen(open, state.readings[open.id], state.busy[open.id], model, back = { openId = null }, remove = { model.remove(open.id); openId = null }, files = { filesOf = open.id }) }
         else -> PrintersScreen(state, add = { adding = true }, open = { openId = it }, startNewList = model::startNewList, history = { history = true })
     }
 }
@@ -250,6 +255,109 @@ private fun HistoryCard(line: HistoryLine) {
             Text(listOf(line.printer, line.whenText).filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (open) for (d in line.details) Text(d, style = MaterialTheme.typography.bodyMedium)
             else if (line.details.isNotEmpty()) Text("Tap for more", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+/**
+ * The files on a U1, and one of them got ready to start: fetched to this phone, read, and checked against the printer
+ * as it is now, with which toolhead prints each filament. Everything on this screen reads. The gate for starting from
+ * the phone (contract section 8a) is not closed, so there is no start here yet, and the screen says so.
+ */
+@Composable
+private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    val refused = remember(printer.address) { addressRefusal(printer.address) }
+    var files by remember { mutableStateOf<List<PrinterFile>?>(null) }
+    var trouble by remember { mutableStateOf<String?>(null) }
+    var fetching by remember { mutableStateOf<Pair<PrinterFile, Long>?>(null) }
+    var picked by remember { mutableStateOf<PickedFile?>(null) }
+    var status by remember { mutableStateOf<org.json.JSONObject?>(null) }
+    var checking by remember { mutableStateOf(false) }
+    val toolheads = remember { androidx.compose.runtime.mutableStateListOf<Int?>() }
+    fun reader() = PrinterFiles(printer.address, printer.apiKey)
+    suspend fun readList() {
+        trouble = null; files = null
+        try { files = withContext(Dispatchers.IO) { reader().list() } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { trouble = plainError(e) }
+    }
+    LaunchedEffect(printer.address) { if (refused == null) readList() }
+    fun choose(file: PrinterFile) {
+        if (fetching != null) return
+        fetching = file to 0L; trouble = null
+        scope.launch {
+            try {
+                val got = withContext(Dispatchers.IO) {
+                    // One fetched file is kept at a time, in the app's own storage, where the send service will take it from.
+                    val folder = File(context.cacheDir, "picked").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
+                    val into = File(folder, java.util.UUID.randomUUID().toString() + ".gcode")
+                    reader().fetch(file, into) { done -> fetching = file to done }
+                    readPicked(into, file.name) to reader().status()
+                }
+                toolheads.clear(); toolheads.addAll(offeredToolheads(got.first.used, got.first.facts.nozzles.size))
+                status = got.second; picked = got.first
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { trouble = plainError(e) } finally { fetching = null }
+        }
+    }
+    // The fetched copy is this screen's own: it goes when the screen is left, so no file is kept that nothing will use.
+    DisposableEffect(Unit) { onDispose { Thread { try { File(context.cacheDir, "picked").listFiles()?.forEach { it.delete() } } catch (_: Exception) { } }.start() } }
+    val chosen = picked
+    BackHandler(enabled = chosen != null) { picked = null }
+    Page(if (chosen == null) "Files on ${printer.label}" else "Ready to start?", back = { if (chosen != null) picked = null else back() }) {
+        val busy = fetching
+        when {
+            refused != null -> Text(refused)
+            chosen != null -> {
+                Text(chosen.name, style = MaterialTheme.typography.titleMedium)
+                Text(listOf(sizeWords(chosen.file.length()), chosen.facts.printerModel.ifBlank { "no printer named in the file" }).joinToString(" · "), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val using = toolheads.withIndex().filter { it.value != -1 }
+                if (using.isNotEmpty()) Text(if (chosen.used == null) "The file does not say which filaments it uses, so every one it was sliced for is counted." else "Which toolhead prints each filament",
+                    style = MaterialTheme.typography.labelLarge)
+                for ((filament, toolhead) in using) {
+                    Text("Filament ${filament + 1}", style = MaterialTheme.typography.bodyMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (t in 0 until com.nozzleitall.companion.jobs.U1_TOOLHEADS)
+                            FilterChip(selected = toolhead == t, onClick = { toolheads[filament] = t }, label = { Text("Toolhead ${t + 1}", softWrap = false) })
+                    }
+                }
+                val unchosen = toolheads.any { it == null }
+                val sentence = if (unchosen) "Choose a toolhead for each filament." else u1BlockerSentence(earlyBlocker(chosen, status, toolheads.map { it ?: -1 }))
+                if (sentence.isEmpty()) Text("The printer is ready for this file.", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium)
+                else Text(sentence, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleMedium)
+                OutlinedButton(enabled = !checking, onClick = { checking = true; scope.launch { try { status = withContext(Dispatchers.IO) { reader().status() } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { status = null } finally { checking = false } } }) {
+                    Text(if (checking) "Looking" else "Look at the printer again")
+                }
+                Text("Starting a print from this phone is not switched on yet. Nothing is sent from this screen.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            busy != null -> {
+                Text("Fetching ${busy.first.name}", style = MaterialTheme.typography.titleMedium)
+                val part = (busy.second.toFloat() / busy.first.bytes.coerceAtLeast(1)).coerceIn(0f, 1f)
+                LinearProgressIndicator(progress = { part }, modifier = Modifier.fillMaxWidth().clip(CircleShape).semantics { contentDescription = "${(part * 100).toInt()} percent fetched" })
+                Text("${sizeWords(busy.second)} of ${sizeWords(busy.first.bytes)}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            else -> {
+                trouble?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                val list = files
+                when {
+                    list == null && trouble == null -> Text("Reading the printer's files.")
+                    list != null && list.isEmpty() -> Text("There are no G-code files on the printer.")
+                    list != null -> {
+                        Text("Choose a file to get it ready. It is fetched to this phone and checked; nothing on the printer is changed.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val stamp = remember { java.text.SimpleDateFormat("d MMM yyyy, HH:mm", java.util.Locale.ENGLISH) }
+                        for (f in list) {
+                            val shape = RoundedCornerShape(20.dp)
+                            Surface(shape = shape, tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth().clip(shape).clickable(onClickLabel = "Get ${f.name} ready", onClick = { choose(f) })) {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(f.name, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                    Text(listOfNotNull(sizeWords(f.bytes), if (f.modifiedSeconds > 0) stamp.format(java.util.Date((f.modifiedSeconds * 1000).toLong())) else null).joinToString(" · "),
+                                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (trouble != null || list != null) OutlinedButton(onClick = { scope.launch { readList() } }) { Text("Read the list again") }
+            }
         }
     }
 }
@@ -492,7 +600,7 @@ private fun HeatCard(printer: SavedPrinter, shown: net.jamesjennison.klippercomp
 }
 
 @Composable
-private fun PrinterScreen(printer: SavedPrinter, reading: Reading?, busy: Control?, model: PrintersViewModel, back: () -> Unit, remove: () -> Unit) {
+private fun PrinterScreen(printer: SavedPrinter, reading: Reading?, busy: Control?, model: PrintersViewModel, back: () -> Unit, remove: () -> Unit, files: () -> Unit) {
     var confirming by rememberSaveable { mutableStateOf(false) }
     var asking by rememberSaveable { mutableStateOf<Control?>(null) }
     // The reading the buttons are shown for. Resume is only sent for exactly this print.
@@ -531,6 +639,8 @@ private fun PrinterScreen(printer: SavedPrinter, reading: Reading?, busy: Contro
         // Always there and never switched off, whatever else is on its way or whatever the printer last said (R14).
         OutlinedButton(onClick = { asked = shown; asking = Control.EMERGENCY_STOP },
             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error), modifier = Modifier.testTag("control-EMERGENCY_STOP")) { Text("Emergency stop") }
+        // Only where this app knows the printer's start rules: the U1.
+        if (printer.kind == PrinterKind.SNAPMAKER_U1) OutlinedButton(onClick = files, modifier = Modifier.testTag("printer-files")) { Text("Files on the printer") }
         OutlinedButton(onClick = { confirming = true }, modifier = Modifier.testTag("remove-printer")) { Text("Remove this printer") }
     }
 }
