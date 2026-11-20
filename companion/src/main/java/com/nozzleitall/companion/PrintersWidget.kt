@@ -33,7 +33,7 @@ import androidx.glance.layout.padding
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
-import androidx.glance.unit.ColorProvider
+import androidx.glance.color.ColorProvider
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -67,13 +67,14 @@ const val WIDGET_READ_MILLIS = 8_000L
 
 // The widget is drawn by the launcher, outside the app's own theme, so it carries its own colours. Dark, as the app is
 // by default; the violet is for what is under way and for what can be tapped.
-private val Back = Color(0xFF14121A)
-private val Card = Color(0xFF1F1D29)
-private val Violet = Color(0xFFA78BFA)
-private val Problem = Color(0xFFFB7185)
-private val Plain = Color(0xFFEDEAF4)
-private val Dim = Color(0xFF9D99AB)
-private val Track = Color(0xFF34313F)
+// Each colour has a day and a night value, so that the widget follows the phone's theme as the app does.
+private val Back = ColorProvider(day = Color(0xFFF6F3FB), night = Color(0xFF14121A))
+private val Card = ColorProvider(day = Color(0xFFFFFFFF), night = Color(0xFF1F1D29))
+private val Violet = ColorProvider(day = Color(0xFF6D3FE0), night = Color(0xFFA78BFA))
+private val Problem = ColorProvider(day = Color(0xFFBE123C), night = Color(0xFFFB7185))
+private val Plain = ColorProvider(day = Color(0xFF1B1823), night = Color(0xFFEDEAF4))
+private val Dim = ColorProvider(day = Color(0xFF5F5B6B), night = Color(0xFF9D99AB))
+private val Track = ColorProvider(day = Color(0xFFDDD8E8), night = Color(0xFF34313F))
 
 /**
  * The home-screen widget: every saved printer and what it is doing, in the words the app's own tiles use. It reads
@@ -96,18 +97,19 @@ class PrintersWidget : GlanceAppWidget() {
         provideContent {
             Column(GlanceModifier.fillMaxSize().background(Back).cornerRadius(20.dp).padding(10.dp)) {
                 if (reading != null && rows.isEmpty()) Box(GlanceModifier.fillMaxSize().clickable(actionStartActivity(open)), contentAlignment = Alignment.Center) {
-                    Text("Add a printer in the app", style = TextStyle(color = ColorProvider(Plain)))
+                    Text("Add a printer in the app", style = TextStyle(color = Plain))
                 } else {
                     // A list that scrolls inside whatever room the launcher gives, so that many printers are not cut off.
                     LazyColumn(GlanceModifier.fillMaxWidth().defaultWeight()) {
                         itemsIndexed(rows, itemId = { index, _ -> index.toLong() }) { index, row ->
                             Column(GlanceModifier.fillMaxWidth()) { Row(row, open); if (index != rows.lastIndex) Spacer(GlanceModifier.height(8.dp)) }
                         }
+                        // What is shown is only as new as its reading, so the reading's time is always there. It is in
+                        // the list so that at a large text size it scrolls rather than being cut short.
+                        item(itemId = Long.MAX_VALUE) { Text(foot, style = TextStyle(color = Dim), modifier = GlanceModifier.fillMaxWidth().padding(top = 8.dp)) }
                     }
-                    // What is shown is only as new as its reading, so the reading's time is always there.
-                    Text(foot, style = TextStyle(color = ColorProvider(Dim)), maxLines = 2)
                     Box(GlanceModifier.fillMaxWidth().height(48.dp).clickable(actionRunCallback<RefreshWidget>()), contentAlignment = Alignment.CenterStart) {
-                        Text("Read again", style = TextStyle(color = ColorProvider(Violet), fontWeight = FontWeight.Bold))
+                        Text("Read again", style = TextStyle(color = Violet, fontWeight = FontWeight.Bold))
                     }
                 }
             }
@@ -147,15 +149,15 @@ private fun Row(row: WidgetRow, open: Intent) {
     val v = row.view
     val tone = when (v.tone) { Tone.ACTIVE -> Violet; Tone.PROBLEM -> Problem; Tone.QUIET -> Dim }
     Column(GlanceModifier.fillMaxWidth().background(Card).cornerRadius(14.dp).padding(10.dp).clickable(actionStartActivity(open))) {
-        Text(row.label, style = TextStyle(color = ColorProvider(Plain), fontWeight = FontWeight.Bold), maxLines = 1)
-        Text(if (v.percent != null) "${v.state}, ${v.percent}%" else v.state, style = TextStyle(color = ColorProvider(tone)))
+        Text(row.label, style = TextStyle(color = Plain, fontWeight = FontWeight.Bold), maxLines = 1)
+        Text(if (v.percent != null) "${v.state}, ${v.percent}%" else v.state, style = TextStyle(color = tone))
         if (v.filename != null) {
-            Text(v.filename, style = TextStyle(color = ColorProvider(Dim)), maxLines = 1)
+            Text(v.filename, style = TextStyle(color = Dim), maxLines = 1)
             Spacer(GlanceModifier.height(4.dp))
             LinearProgressIndicator(progress = (v.percent ?: 0) / 100f, modifier = GlanceModifier.fillMaxWidth().height(6.dp).cornerRadius(3.dp),
-                color = ColorProvider(Violet), backgroundColor = ColorProvider(Track))
-        } else if (v.tone == Tone.PROBLEM) Text(v.detail, style = TextStyle(color = ColorProvider(Dim)), maxLines = 2)
-        if (v.nozzle != null || v.bed != null) Text(listOfNotNull(v.nozzle?.let { "Nozzle $it" }, v.bed?.let { "Bed $it" }).joinToString("   "), style = TextStyle(color = ColorProvider(Plain)))
+                color = Violet, backgroundColor = Track)
+        } else if (v.tone == Tone.PROBLEM) Text(v.detail, style = TextStyle(color = Dim), maxLines = 2)
+        if (v.nozzle != null || v.bed != null) Text(listOfNotNull(v.nozzle?.let { "Nozzle $it" }, v.bed?.let { "Bed $it" }).joinToString("   "), style = TextStyle(color = Plain))
     }
 }
 
