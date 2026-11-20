@@ -46,3 +46,19 @@ fun watchStep(name: String, before: Watched?, snapshot: PrinterSnapshot?): Pair<
     }
     return next to notice
 }
+
+/** A print under way, for the notice that stays on the lock screen and in the notification shade while it runs. */
+data class PrintProgress(val title: String, val text: String, val percent: Int, val paused: Boolean)
+
+/**
+ * The progress to show for one printer, or null when it has no print under way that it names. A printer that is not
+ * ready, or printing without saying which file, shows none: a progress bar with nothing known behind it says too much.
+ */
+fun progressOf(name: String, snapshot: PrinterSnapshot?): PrintProgress? {
+    val s = snapshot ?: return null
+    if (!s.ready || (s.state != "printing" && s.state != "paused")) return null
+    val file = s.activeFilename.substringAfterLast('/').ifBlank { return null }
+    val percent = Math.round(s.activeProgress * 100f).coerceIn(0, 100)
+    val paused = s.state == "paused"
+    return PrintProgress(if (paused) "$name: paused at $percent%" else "$name: $percent% printed", file, percent, paused)
+}

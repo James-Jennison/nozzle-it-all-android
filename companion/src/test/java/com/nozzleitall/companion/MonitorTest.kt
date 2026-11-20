@@ -45,4 +45,13 @@ class MonitorTest {
     }
 
     @Test fun neverHeardFromIsNotNews() { assertTrue(run(null, null, null, null).all { it == null }) }
+
+    @Test fun progressIsShownOnlyForAPrintThePrinterNames() {
+        fun snap(state: String, file: String = "gcodes/benchy.gcode", progress: Float = 0.342f, ready: Boolean = true) = PrinterSnapshot(ready, state, file, progress)
+        assertEquals(PrintProgress("U1: 34% printed", "benchy.gcode", 34, false), progressOf("U1", snap("printing")))
+        assertEquals(PrintProgress("U1: paused at 34%", "benchy.gcode", 34, true), progressOf("U1", snap("paused")))
+        assertEquals(100, progressOf("U1", snap("printing", progress = 1.7f))!!.percent); assertEquals(0, progressOf("U1", snap("printing", progress = Float.NaN))!!.percent)
+        for (state in listOf("standby", "complete", "cancelled", "error")) assertNull(state, progressOf("U1", snap(state)))
+        assertNull(progressOf("U1", snap("printing", ready = false))); assertNull(progressOf("U1", snap("printing", file = ""))); assertNull(progressOf("U1", null))
+    }
 }

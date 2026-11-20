@@ -59,19 +59,49 @@ class MonitorService : Service() {
                 val printers = (store.load() as? StoreRead.Loaded)?.printers
                 if (printers != null) {
                     // A printer that was removed or edited gets a new client; nothing is remembered about it.
-                    for (id in services.keys.toList()) if (printers.none { it == services[id]?.first }) { closeQuietly(services.remove(id)?.second); known.remove(id) }
+                    for (id in services.keys.toList()) if (printers.none { it == services[id]?.first }) { closeQuietly(services.remove(id)?.second); known.remove(id); clearProgress(manager, id) }
                     for (p in printers) {
                         val service = services[p.id]?.second ?: try { serviceFor(p).also { services[p.id] = p to it } } catch (e: IllegalArgumentException) { null } ?: continue
                         val snapshot = try { service.snapshot() } catch (e: Exception) { null }
                         val (next, notice) = watchStep(p.label, known[p.id], snapshot)
                         known[p.id] = next
                         if (notice != null) manager.notify(p.id.hashCode(), alert(notice))
+                        // While a print runs, its progress stays where the lock screen shows it. A printer that has
+                        // stopped answering keeps the last progress it gave until the person has been told so, then none.
+                        val going = progressOf(p.label, snapshot)
+                        if (going != null) { manager.notify(TAG_PROGRESS, p.id.hashCode(), progress(going)); progressShown += p.id }
+                        else if (snapshot != null || next?.toldOffline == true) clearProgress(manager, p.id)
                     }
                     manager.notify(STATUS_ID, status(if (printers.isEmpty()) "No printers to watch." else if (printers.size == 1) "Watching 1 printer." else "Watching ${printers.size} printers."))
                 } else manager.notify(STATUS_ID, status("Your saved printers could not be read. Open the app."))
                 delay(PERIOD_MS)
             }
-        } finally { services.values.forEach { closeQuietly(it.second) } }
+        } finally {
+            services.values.forEach { closeQuietly(it.second) }
+            // Nothing is watching any more, so no progress is left standing as if it were still being kept up.
+            for (id in progressShown.toList()) clearProgress(manager, id)
+        }
+    }
+
+    private val progressShown = HashSet<String>()
+    private fun clearProgress(manager: NotificationManager, id: String) { if (progressShown.remove(id)) manager.cancel(TAG_PROGRESS, id.hashCode()) }
+
+    /**
+     * The progress of one print. It is quiet (it never sounds or buzzes), shown in full on the lock screen, and on
+     * Android 16 and later it asks to be shown as a live update, the way a timer or a delivery is.
+     */
+    private fun progress(p: PrintProgress): Notification {
+        val builder = Notification.Builder(this, CHANNEL_PROGRESS).setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setContentTitle(p.title).setContentText(p.text).setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open())
+            .setCategory(Notification.CATEGORY_PROGRESS).setVisibility(Notification.VISIBILITY_PUBLIC)
+        if (Build.VERSION.SDK_INT >= 36) {
+            builder.setStyle(Notification.ProgressStyle().setProgress(p.percent)).setShortCriticalText("${p.percent}%")
+            // The request to be shown as a live update. Android 16's first SDK (36.0) has no name for this key; it is
+            // the one the system reads ("android.requestPromotedOngoing"). Whether the system grants it is its own call
+            // and the person's: without it this is an ordinary progress notice, which is all it was before.
+            builder.extras.putBoolean("android.requestPromotedOngoing", true)
+        } else builder.setProgress(100, p.percent, false)
+        return builder.build()
     }
 
     private fun closeQuietly(service: PrinterService?) { try { service?.close() } catch (_: Exception) { } }
@@ -86,6 +116,8 @@ class MonitorService : Service() {
 
     companion object {
         private const val CHANNEL_STATUS = "monitor-status"
+        private const val CHANNEL_PROGRESS = "print-progress"
+        private const val TAG_PROGRESS = "progress"
         internal const val CHANNEL_ALERTS = "print-alerts"
         private const val STATUS_ID = 1
         private const val PERIOD_MS = 15_000L
@@ -95,6 +127,7 @@ class MonitorService : Service() {
             val manager = context.getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(NotificationChannel(CHANNEL_ALERTS, "Print alerts", NotificationManager.IMPORTANCE_DEFAULT))
             manager.createNotificationChannel(NotificationChannel(CHANNEL_STATUS, "Background watching", NotificationManager.IMPORTANCE_MIN))
+            manager.createNotificationChannel(NotificationChannel(CHANNEL_PROGRESS, "Print progress", NotificationManager.IMPORTANCE_LOW).apply { lockscreenVisibility = Notification.VISIBILITY_PUBLIC; setShowBadge(false) })
         }
         fun canNotify(context: Context): Boolean = context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
         fun wanted(context: Context): Boolean = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("on", false)

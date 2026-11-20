@@ -5,6 +5,8 @@
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+ <!-- Android 16: lets a print's progress be shown as a live update, as a timer is. Asked for only by the progress notice. -->
+ <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
  <!-- Printers on a home network speak plain HTTP. The printer clients accept http:// only for local and Tailscale
       addresses (Moonraker.parseAddress); anything else must be https://. The platform flag below cannot be narrowed to
       those ranges (a network security configuration lists names, not address ranges), so the limit is kept by the clients,
