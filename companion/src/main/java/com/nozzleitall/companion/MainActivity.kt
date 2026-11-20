@@ -148,15 +148,17 @@ fun CompanionApp(model: PrintersViewModel = viewModel()) {
     // Printers are read only while the app is on screen. Watching in the background is the monitor's job, a later step.
     LaunchedEffect(model, owner) { owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { model.watch() } }
     var adding by rememberSaveable { mutableStateOf(false) }
+    var history by rememberSaveable { mutableStateOf(false) }
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
     val open = state.printers.firstOrNull { it.id == openId }
     state.notice?.let { notice ->
         AlertDialog(onDismissRequest = model::clearNotice, confirmButton = { TextButton(onClick = model::clearNotice) { Text("OK") } }, text = { Text(notice, Modifier.verticalScroll(rememberScrollState())) })
     }
     when {
+        history -> { BackHandler { history = false }; HistoryScreen(state.printers, back = { history = false }) }
         adding -> { BackHandler { adding = false }; AddPrinterScreen(state.printers, onDone = { adding = false }, add = model::add) }
         open != null -> { BackHandler { openId = null }; PrinterScreen(open, state.readings[open.id], state.busy[open.id], model, back = { openId = null }, remove = { model.remove(open.id); openId = null }) }
-        else -> PrintersScreen(state, add = { adding = true }, open = { openId = it }, startNewList = model::startNewList)
+        else -> PrintersScreen(state, add = { adding = true }, open = { openId = it }, startNewList = model::startNewList, history = { history = true })
     }
 }
 
@@ -170,7 +172,7 @@ private fun Page(title: String, back: (() -> Unit)? = null, content: @Composable
 }
 
 @Composable
-private fun PrintersScreen(state: UiState, add: () -> Unit, open: (String) -> Unit, startNewList: () -> Unit) {
+private fun PrintersScreen(state: UiState, add: () -> Unit, open: (String) -> Unit, startNewList: () -> Unit, history: () -> Unit) {
     Page("Printers") {
         when {
             !state.loaded -> Text("Reading your saved printers.")
@@ -187,9 +189,66 @@ private fun PrintersScreen(state: UiState, add: () -> Unit, open: (String) -> Un
             }
             else -> {
                 for (p in state.printers) Tile(p, tileOf(state.readings[p.id]), onClick = { open(p.id) })
-                OutlinedButton(onClick = add, modifier = Modifier.testTag("add-another")) { Text("Add a printer") }
+                // Side by side where there is room, one under the other at a large text size or on a small screen.
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = add, modifier = Modifier.testTag("add-another")) { Text("Add a printer") }
+                    OutlinedButton(onClick = history, modifier = Modifier.testTag("history")) { Text("History") }
+                }
                 WatchSwitch()
             }
+        }
+    }
+}
+
+/**
+ * What this phone's own job records say, newest first. Read when the screen opens, off the thread that draws; nothing
+ * is sent and no record is changed.
+ */
+@Composable
+private fun HistoryScreen(saved: List<SavedPrinter>, back: () -> Unit) {
+    val context = LocalContext.current.applicationContext
+    var read by remember { mutableStateOf<Pair<List<HistoryLine>, String?>?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(saved) {
+        try {
+            read = withContext(Dispatchers.IO) {
+                val records = JobJournal(File(context.filesDir, SendService.JOBS), androidDirectorySync).loadAll()
+                historyLines(records.jobs, saved) to historyUnreadable(records.unreadable.size)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { failed = true }
+    }
+    Page("History", back = back) {
+        val got = read
+        when {
+            failed -> Text("The job records on this phone could not be read. Nothing was changed.")
+            got == null -> Text("Reading the job records.")
+            else -> {
+                got.second?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (got.first.isEmpty()) {
+                    Text("Nothing has been sent to a printer from this phone yet.", style = MaterialTheme.typography.titleMedium)
+                    Text("Prints sent from this phone are listed here, with how each one ended. Prints started from the desktop or at the printer are not.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                for (line in got.first) HistoryCard(line)
+            }
+        }
+    }
+}
+
+@Composable
+private fun HistoryCard(line: HistoryLine) {
+    var open by rememberSaveable(line.id) { mutableStateOf(false) }
+    val shape = RoundedCornerShape(20.dp)
+    Surface(shape = shape, tonalElevation = if (line.tone == Tone.ACTIVE) 4.dp else 1.dp,
+        modifier = Modifier.fillMaxWidth().clip(shape).clickable(onClickLabel = if (open) "Show less" else "Show more", onClick = { open = !open }).testTag("history:${line.id}")) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(line.file, style = MaterialTheme.typography.titleMedium, maxLines = if (open) 6 else 2, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(Modifier.size(8.dp).background(toneColor(line.tone), CircleShape))
+                Text(line.state, style = MaterialTheme.typography.labelLarge, color = toneColor(line.tone))
+            }
+            Text(listOf(line.printer, line.whenText).filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (open) for (d in line.details) Text(d, style = MaterialTheme.typography.bodyMedium)
+            else if (line.details.isNotEmpty()) Text("Tap for more", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
         }
     }
 }
