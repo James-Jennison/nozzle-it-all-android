@@ -1,0 +1,133 @@
+package com.nozzleitall.companion
+
+import android.content.Intent
+import androidx.test.platform.app.InstrumentationRegistry
+import com.nozzleitall.companion.jobs.JobJournal
+import com.nozzleitall.companion.jobs.JobState
+import com.nozzleitall.companion.jobs.SendOwner
+import com.nozzleitall.companion.jobs.StartOptions
+import com.nozzleitall.companion.jobs.U1HttpLink
+import com.nozzleitall.companion.jobs.androidDirectorySync
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Test
+
+/**
+ * The send service in the real app on a real phone, against the U1 simulator (-e sim http://127.0.0.1:7341); never
+ * against a real printer. These use the app's own job folder, so they refuse to run when that folder holds records
+ * they did not make, and they take away what they made.
+ *
+ * The two "kill" tests are one scenario in two runs, with the app stopped from outside in between (-e phase kill1,
+ * then `am force-stop`, then -e phase kill2). Without -e phase they are skipped.
+ */
+class SendServiceOnDeviceTest {
+    private val args = InstrumentationRegistry.getArguments()
+    private val sim: String = args.getString("sim") ?: ""
+    private val phase: String = args.getString("phase") ?: ""
+    private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+    private val context get() = instrumentation.targetContext
+    private val jobs get() = File(context.filesDir, SendService.JOBS)
+    private val marker get() = File(context.filesDir, "send-service-test-owns-the-job-folder")
+    private fun post(path: String, body: String = "{}") {
+        val http = URL(sim + path).openConnection() as HttpURLConnection
+        http.requestMethod = "POST"; http.doOutput = true; http.setRequestProperty("Content-Type", "application/json")
+        http.outputStream.use { it.write(body.toByteArray()) }
+        assertTrue("$path: ${http.responseCode}", http.responseCode in 200..299); http.disconnect()
+    }
+    private fun state(): JSONObject = JSONObject(URL("$sim/sim/state").readText())
+    private fun journal() = JobJournal(jobs, androidDirectorySync)
+    private fun gcode(name: String): File = File(context.filesDir, name).also {
+        it.writeText("; printer_model = Snapmaker U1\n; nozzle_diameter = 0.4,0.4,0.4,0.4\nG28\n" + "G1 X1\n".repeat(200000))
+    }
+    private val options = StartOptions(listOf(0), bedLevel = false)
+    /** The system lets an app ask for foreground work only while it is on screen. */
+    private fun onScreen() { instrumentation.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    private fun reportOf(id: Long, seconds: Int): SendReport {
+        val until = System.currentTimeMillis() + seconds * 1000L
+        while (System.currentTimeMillis() < until) { SendService.latest.value?.takeIf { it.id == id }?.let { return it }; Thread.sleep(200) }
+        fail("no report for request $id within $seconds seconds"); throw IllegalStateException()
+    }
+    private fun claimTheJobFolder() {
+        val records = jobs.listFiles()?.size ?: 0
+        assertTrue("the app's own job folder holds $records records these tests did not make; they are left alone", records == 0 || marker.exists())
+        marker.writeText("made by SendServiceOnDeviceTest")
+    }
+    private fun giveTheJobFolderBack() { if (marker.exists()) { jobs.deleteRecursively(); marker.delete() }; context.filesDir.listFiles { f -> f.name.startsWith("sst-") }?.forEach { it.delete() } }
+
+    @Before fun fresh() { assumeTrue("no simulator given", sim.isNotEmpty()) }
+
+    @Test fun aSendThroughTheServiceIsCheckedAndStartedOnce() {
+        assumeTrue(phase.isEmpty()); post("/sim/reset"); claimTheJobFolder()
+        try {
+            onScreen()
+            val report = reportOf(SendService.send(context, sim, "the simulator", "cube.gcode", gcode("sst-cube.gcode"), true, options), 90)
+            assertTrue(report.sentence, report.ok)
+            val job = journal().loadAll().jobs.single()
+            assertEquals(JobState.PRINTING, job.state); assertEquals(job.sha256, job.uploadedSha256)
+            assertEquals(1, state().getInt("startRequests")); assertEquals(1, state().getInt("startsExecuted"))
+            // A second file while that one prints: the service is asked, and the printer is sent nothing.
+            val second = reportOf(SendService.send(context, sim, "the simulator", "other.gcode", gcode("sst-other.gcode"), true, options), 90)
+            assertFalse(second.sentence, second.ok)
+            assertEquals(1, state().getInt("startRequests")); assertEquals(1, journal().loadAll().jobs.size)
+        } finally { giveTheJobFolderBack(); post("/sim/reset") }
+    }
+
+    @Test fun aFileOutsideTheAppIsNotSent() {
+        assumeTrue(phase.isEmpty()); post("/sim/reset"); claimTheJobFolder()
+        try {
+            onScreen()
+            val report = reportOf(SendService.send(context, sim, "the simulator", "hosts", File("/system/etc/hosts"), true, options), 30)
+            assertFalse(report.ok); assertTrue(report.sentence, report.sentence.contains("Nothing was sent"))
+            assertEquals(0, state().getInt("startRequests")); assertTrue(journal().loadAll().jobs.isEmpty())
+        } finally { giveTheJobFolderBack() }
+    }
+
+    @Test fun theOwnerRefusesTheScreensThreadInTheRealApp() {
+        assumeTrue(phase.isEmpty())
+        var refused = false
+        instrumentation.runOnMainSync {
+            try { SendOwner.get(jobs, androidDirectorySync).settle(U1HttpLink(sim)) } catch (e: IllegalStateException) { refused = true }
+        }
+        assertTrue("a settle ran on the thread that draws the screen", refused)
+    }
+
+    /** Run 1 of 2: the start reaches the printer, its answer never comes, and the app is stopped from outside while it waits. */
+    @Test fun killOneTheAppIsStoppedWhileAStartIsUnanswered() {
+        assumeTrue(phase == "kill1"); post("/sim/reset"); claimTheJobFolder()
+        post("/sim/fault", """{"stall_start_reply":1}""")
+        onScreen()
+        SendService.send(context, sim, "the simulator", "cube.gcode", gcode("sst-cube.gcode"), true, options)
+        // Whoever runs this stops the app once the simulator shows the start has run. If nobody does, that is a failure.
+        Thread.sleep(150_000); giveTheJobFolderBack(); fail("the app was not stopped from outside")
+    }
+
+    /** Run 2 of 2: a new launch. Nothing is sent again, and the record is settled from what the printer shows. */
+    @Test fun killTwoAfterTheStopNothingIsSentAgainAndTheRecordIsSettled() {
+        assumeTrue(phase == "kill2"); assertTrue("run kill1 first", marker.exists())
+        try {
+            assertEquals("the start ran once before the app was stopped", 1, state().getInt("startsExecuted"))
+            val left = journal().loadAll(); assertTrue(left.unreadable.isEmpty())
+            val before = left.jobs.single()
+            assertTrue("left as ${before.state}", before.state in setOf(JobState.STARTING, JobState.START_UNCONFIRMED))
+            onScreen()
+            val settled = reportOf(SendService.settle(context, sim), 120)
+            assertTrue(settled.sentence, settled.ok)
+            val after = journal().loadAll().jobs.single()
+            assertEquals(JobState.PRINTING, after.state); assertEquals(before.id, after.id)
+            assertEquals("nothing was sent again", 1, state().getInt("startRequests")); assertEquals(1, state().getInt("startsExecuted"))
+            assertNotNull(settled.settled.singleOrNull { it.id == before.id })
+            // And a new file now: the printer is busy with that job, so it is sent nothing.
+            val second = reportOf(SendService.send(context, sim, "the simulator", "other.gcode", gcode("sst-other.gcode"), true, options), 90)
+            assertFalse(second.sentence, second.ok); assertEquals(1, state().getInt("startRequests"))
+        } finally { giveTheJobFolderBack(); post("/sim/reset") }
+    }
+}

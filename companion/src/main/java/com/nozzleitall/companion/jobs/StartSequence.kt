@@ -282,6 +282,12 @@ class StartSequence internal constructor(
 }
 
 /**
+ * Whether the calling thread is the one that draws the screen. The app sets it once, at its start; on a computer, in
+ * tests, there is no such thread. [SendOwner] refuses to work on that thread.
+ */
+object SendThread { @Volatile var isScreenThread: () -> Boolean = { false } }
+
+/**
  * The one owner of every send in this app. There is one per process, the app runs as one process, and nothing else
  * can make a [StartSequence]: so there is one set of printer locks, and "one send per printer at a time" (R5) holds
  * for the screens, the background monitor and the widget alike. They ask here and never send themselves.
@@ -293,9 +299,10 @@ class SendOwner private constructor(private val folder: File, directorySync: Dir
     private val locks = PrinterLocks()
     private val sequence = StartSequence(journal, locks)
 
-    fun send(link: PrinterLink, request: SendRequest): SendResult = sequence.send(link, request)
+    fun send(link: PrinterLink, request: SendRequest): SendResult { offTheScreenThread(); return sequence.send(link, request) }
     /** Null when it did not run because a send to that printer is under way. */
-    fun settle(link: PrinterLink): List<Job>? = sequence.settle(link)
+    fun settle(link: PrinterLink): List<Job>? { offTheScreenThread(); return sequence.settle(link) }
+    private fun offTheScreenThread() = check(!SendThread.isScreenThread()) { "A send waits on the printer for up to minutes, so it never runs on the thread that draws the screen." }
     fun sendingNow(printer: String): Boolean = locks.sendingNow(printer)
 
     companion object {

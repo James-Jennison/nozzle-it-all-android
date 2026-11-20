@@ -341,5 +341,13 @@ class StartSequenceTest {
         assertTrue(owner.send(printer, request()).ok)
         assertTrue(inner!!.sentence.contains("Another job is already being sent"))
         assertEquals(1, printer.starts); assertFalse(owner.sendingNow(printer.address))
+        // The same owner (there is one per process, so this is tested here): it refuses the thread that draws the screen,
+        // for a send and for a settle, and sends nothing when it does.
+        SendThread.isScreenThread = { true }
+        try {
+            try { owner.send(printer, request()); throw AssertionError("a send ran on the screen's thread") } catch (e: IllegalStateException) {}
+            try { owner.settle(printer); throw AssertionError("a settle ran on the screen's thread") } catch (e: IllegalStateException) {}
+            assertEquals(1, printer.starts)
+        } finally { SendThread.isScreenThread = { false } }
     }
 }

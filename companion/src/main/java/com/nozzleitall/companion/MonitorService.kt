@@ -86,7 +86,7 @@ class MonitorService : Service() {
 
     companion object {
         private const val CHANNEL_STATUS = "monitor-status"
-        private const val CHANNEL_ALERTS = "print-alerts"
+        internal const val CHANNEL_ALERTS = "print-alerts"
         private const val STATUS_ID = 1
         private const val PERIOD_MS = 15_000L
         private const val PREFS = "monitor"
