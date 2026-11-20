@@ -238,7 +238,59 @@ class StartSequenceTest {
         val printer = FakePrinter()
         printer.onStart = { printer.state = "printing"; printer.running = "from-the-desktop-aaaa-bbbb.gcode"; StartOutcome.Accepted }
         val result = sequence().send(printer, request())
-        assertFalse(result.ok); assertEquals(JobState.HELD, onDisk().single().state)
+        // Never taken for its own. Since 20 November 2026 it is also not put on hold: the printer shows another file
+        // running at the end of the wait, which answers the question a held job leaves to a person.
+        assertFalse(result.ok); val job = onDisk().single()
+        assertEquals(JobState.OTHER_PRINT, job.state); assertFalse(job.unresolved); assertTrue(job.startSent)
+        assertTrue(result.sentence, result.sentence.contains("from-the-desktop-aaaa-bbbb.gcode") && result.sentence.contains("did not start"))
+        assertEquals(1, printer.starts)
+    }
+
+    @Test fun aLostAnswerWhileAnotherPrintRunsIsNotStartedAndDoesNotHoldThePrinter() {
+        val printer = FakePrinter()
+        // The answer is lost, and another device's print is what the printer is running.
+        printer.onStart = { printer.state = "printing"; printer.running = "gcodes/someone-elses-benchy.gcode"; StartOutcome.Unknown("timed out waiting for the reply") }
+        val first = sequence().send(printer, request())
+        assertFalse(first.ok); val job = onDisk().single()
+        assertEquals(JobState.OTHER_PRINT, job.state); assertFalse(job.unresolved)
+        assertTrue(first.sentence, first.sentence.contains("someone-elses-benchy.gcode") && !first.sentence.contains("gcodes/"))
+        assertEquals(listOf("UPLOADING", "VERIFYING", "STARTING", "START_UNCONFIRMED", "OTHER_PRINT_RUNNING"), states(job))
+        // While that print runs, a new send is refused because the printer is busy, not because of this job.
+        printer.onStart = { StartOutcome.Accepted }
+        val busy = sequence().send(printer, request())
+        assertFalse(busy.ok); assertTrue(busy.sentence, busy.sentence.contains("The printer is printing")); assertEquals(1, printer.starts)
+        // Once the printer is free, the next send goes through: nothing is held.
+        printer.state = "standby"; printer.running = ""
+        printer.onStart = { name -> printer.state = "printing"; printer.running = name; StartOutcome.Accepted }
+        assertTrue(sequence().send(printer, request()).ok); assertEquals(2, printer.starts)
+    }
+
+    @Test fun onlyTheLastReadOfTheWaitDecidesAndOnlyAnotherFileRunning() {
+        val job = Job("id", "192.168.1.50", "a".repeat(64), "cube-aaaa-bbbb.gcode", true, JobState.START_UNCONFIRMED)
+        assertEquals(JobState.OTHER_PRINT, unconfirmedStartState(job, "printing", "gcodes/other.gcode"))
+        assertEquals(JobState.OTHER_PRINT, unconfirmedStartState(job, "paused", "other.gcode"))
+        assertEquals(JobState.HELD, unconfirmedStartState(job, "printing", "gcodes/cube-aaaa-bbbb.gcode"))
+        assertEquals(JobState.HELD, unconfirmedStartState(job, "printing", ""))
+        for (state in listOf("standby", "complete", "cancelled", "error", "", "PRINTING")) assertEquals(state, JobState.HELD, unconfirmedStartState(job, state, "other.gcode"))
+        // Another print that ended before the wait did: the printer is idle at the last read, so it is a person's to say.
+        val printer = FakePrinter(); var reads = 0
+        printer.onStart = { printer.state = "printing"; printer.running = "other.gcode"; StartOutcome.Unknown("lost") }
+        val watched = object : PrinterLink by printer {
+            override fun statusText(): String? { if (++reads > 3) { printer.state = "complete"; printer.running = "other.gcode" }; return printer.statusText() }
+        }
+        assertFalse(sequence().send(watched, request()).ok); assertEquals(JobState.HELD, onDisk().single().state)
+    }
+
+    @Test fun aSettleLaterNeverSaysAnotherPrintWasRunning() {
+        // The app stopped after the Start was sent. At the next launch another file is running: by then this job could
+        // have run and ended, so the later reading proves nothing and the job goes on hold, as before.
+        val printer = FakePrinter()
+        printer.onStart = { throw Died() }
+        try { sequence().send(printer, request()) } catch (e: Died) { }
+        assertEquals(JobState.STARTING, onDisk().single().state)
+        printer.state = "printing"; printer.running = "gcodes/someone-elses-benchy.gcode"
+        sequence().settle(printer)
+        assertEquals(JobState.HELD, onDisk().single().state)
     }
 
     @Test fun onlyOneSendToAPrinterAtATime() {

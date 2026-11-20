@@ -10,7 +10,13 @@ import org.json.JSONObject
  */
 enum class JobState(val wire: String) {
     UPLOADING("UPLOADING"), VERIFYING("VERIFYING"), STARTING("STARTING"), START_UNCONFIRMED("START_UNCONFIRMED"), HELD("HELD"),
-    PRINTING("PRINTING"), UPLOADED("UPLOADED"), COMPLETED("COMPLETED"), CANCELLED("CANCELLED"), FAILED("FAILED");
+    PRINTING("PRINTING"), UPLOADED("UPLOADED"), COMPLETED("COMPLETED"), CANCELLED("CANCELLED"), FAILED("FAILED"),
+    /**
+     * The Start was sent, this job's file never showed as running, and when the wait for it ended the printer was
+     * running another file. The printer has answered what [HELD] leaves to a person: this job did not start. It does
+     * not hold the printer, and it is not a print that ran and stopped. The desktop's U1Jobs::State::OtherPrint.
+     */
+    OTHER_PRINT("OTHER_PRINT_RUNNING");
     companion object { fun named(wire: String): JobState? = entries.firstOrNull { it.wire == wire } }
 }
 
@@ -158,6 +164,16 @@ fun remoteName(requested: String, sha256: String, jobId: String): String {
 }
 
 /** Whether a file name the printer reports is this job's own file. The printer may report the leaf only. */
+/**
+ * What a job is recorded as when its Start was sent and the wait for its own file to show as running has ended without
+ * it. [lastState] and [lastFilename] are the printer's print_stats from the last read of that wait, and of no later
+ * one: [JobState.OTHER_PRINT] only when the printer was then printing or paused on a file that is not this job's,
+ * otherwise [JobState.HELD]. Hours later the same reading would say nothing, because this job could have run and
+ * ended in between. The desktop's U1Jobs::unconfirmed_start_state.
+ */
+fun unconfirmedStartState(job: Job, lastState: String, lastFilename: String): JobState =
+    if ((lastState == "printing" || lastState == "paused") && lastFilename.isNotEmpty() && !isJobFile(job, lastFilename)) JobState.OTHER_PRINT else JobState.HELD
+
 fun isJobFile(job: Job, reported: String): Boolean {
     if (reported.isEmpty() || job.remotePath.isEmpty()) return false
     return reported == job.remotePath || reported.substringAfterLast('/') == job.remotePath.substringAfterLast('/')

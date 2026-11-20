@@ -222,6 +222,30 @@ class StartSequenceOnSimulatorTest {
         assertEquals(phone.job().remotePath, s.getJSONObject("printStats").getString("filename"))
     }
 
+    @Test fun aStartLostWhileAnotherDevicesPrintBeginsIsNotStartedAndNotHeld() {
+        // The race as it happens: this phone's Start is lost on the way, and in the same moment a print is started from
+        // somewhere else. The other file is put on the printer first, as another device would have.
+        assertNull(U1HttpLink(sim).upload("someone-elses-benchy.gcode", gcode))
+        post("/sim/fault", """{"lose_start":1}""")
+        val elsewhere = Thread {
+            val until = System.currentTimeMillis() + 20_000
+            // The simulator drops a lost Start before it counts it, so the sign that it came is the fault having been used up.
+            while (System.currentTimeMillis() < until && state().getJSONObject("faults").getInt("lose_start") > 0) Thread.sleep(100)
+            post("/sim/play", """{"name":"someone-elses-benchy.gcode"}""")
+        }.also { it.start() }
+        val phone = Device(sim)
+        val result = phone.sequence.send(phone.link, request())
+        elsewhere.join()
+        assertFalse(result.sentence, result.ok)
+        assertEquals(JobState.OTHER_PRINT, phone.job().state); assertFalse(phone.job().unresolved)
+        assertTrue(result.sentence, result.sentence.contains("someone-elses-benchy.gcode"))
+        assertEquals("someone-elses-benchy.gcode", state().getJSONObject("printStats").getString("filename").substringAfterLast('/'))
+        // Nothing holds the printer: once that print has ended, the same phone sends and starts.
+        post("/sim/finish", """{"state":"complete"}""")
+        val again = phone.sequence.send(phone.link, request())
+        assertTrue(again.sentence, again.ok); assertEquals(2, phone.journal.loadAll().jobs.size)
+    }
+
     @Test fun sentAndCheckedWithoutAStart() {
         val phone = Device(sim)
         assertTrue(phone.sequence.send(phone.link, request(start = false)).ok)

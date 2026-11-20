@@ -155,16 +155,27 @@ class StartSequence internal constructor(
     private fun status(link: PrinterLink): JSONObject? = u1StatusOf(link.statusText())
 
     /** Binds an unsettled job to the printer's running print when that print is this job's own file. Sends nothing. */
-    private fun reconcile(link: PrinterLink, job: Job, sawState: (String) -> Unit = {}): Job {
+    private fun reconcile(link: PrinterLink, job: Job, saw: (state: String, file: String) -> Unit = { _, _ -> }): Job {
         val status = status(link)
         val state = statsText(status, "state")
-        sawState(state)
+        saw(state, statsText(status, "filename"))
         if ((state == "printing" || state == "paused") && isJobFile(job, statsText(status, "filename"))) {
             return journal.update(job.id,
                 "The Start reply was lost. The printer reports it is printing this job's own file, so the job was bound to it without sending the Start again.",
                 "BOUND_FROM_PRINTER_STATE") { if (!it.unresolved) null else it.copy(recoveredFromLostAck = true) to JobState.PRINTING } ?: job
         }
         return job
+    }
+
+    /**
+     * At the end of the wait after a Start: when the printer's last answer shows another file running, the job is
+     * recorded as not started, and that is the result. Null when it does not, and the job goes on hold as before.
+     */
+    private fun otherPrint(job: Job, lastState: String, lastFile: String, record: (Job, JobState, String) -> Job): SendResult? {
+        if (unconfirmedStartState(job, lastState, lastFile) != JobState.OTHER_PRINT) return null
+        val other = lastFile.substringAfterLast('/')
+        val after = record(job, JobState.OTHER_PRINT, "The Start was sent, and the printer is running another file ($other), not this job's. This job did not start. The Start was not sent again.")
+        return SendResult(false, after, "This job did not start: the printer is running another print ($other), started from somewhere else at about the same moment. The Start was not sent again. The file is on the printer; send it again when the printer is free.")
     }
 
     private fun holding(link: PrinterLink, request: SendRequest): SendResult {
@@ -239,12 +250,13 @@ class StartSequence internal constructor(
             ?: return SendResult(false, job, "The job record could not be written, so the Start was not sent. The file is on the printer.")
         return when (val outcome = link.start(job.remotePath, request.options)) {
             is StartOutcome.Accepted -> {
-                var seen = "no answer"
+                var seen = "no answer"; var lastState = ""; var lastFile = ""
                 // Bounded by the clock, not by a count of reads: a printer that stops answering makes each read slow.
                 val until = elapsed() + confirmSeconds * 1000L
                 while (true) {
                     val now = status(link)
                     val state = statsText(now, "state")
+                    lastState = state; lastFile = statsText(now, "filename")
                     if ((state == "printing" || state == "paused") && isJobFile(job, statsText(now, "filename"))) {
                         job = record(job, JobState.PRINTING, "The printer accepted the Start and reports it is printing this job's file.")
                         return SendResult(true, job, "The print has started.")
@@ -253,6 +265,7 @@ class StartSequence internal constructor(
                     if (elapsed() >= until) break
                     sleep(1000)
                 }
+                otherPrint(job, lastState, lastFile, ::record)?.let { return it }
                 job = record(job, JobState.HELD, "The printer accepted the Start but did not report this job's file as running (it reported: $seen). The Start was not sent again.")
                 SendResult(false, job, "The printer accepted the Start, but it does not report that it is printing this file, and the Start was not sent again. The printer reports: $seen. Check the printer, then say in the job list whether it started.")
             }
@@ -266,14 +279,15 @@ class StartSequence internal constructor(
             }
             is StartOutcome.Unknown -> {
                 job = record(job, JobState.START_UNCONFIRMED, "The Start was sent and no reply came back: ${outcome.detail}")
-                var seen = ""
+                var seen = ""; var lastState = ""; var lastFile = ""
                 val until = elapsed() + reconcileSeconds * 1000L
                 while (true) {
-                    val after = reconcile(link, job) { state -> if (state.isNotEmpty()) seen = state }
+                    val after = reconcile(link, job) { state, file -> lastState = state; lastFile = file; if (state.isNotEmpty()) seen = state }
                     if (after.state == JobState.PRINTING) return SendResult(true, after, "The print has started. The printer's answer was lost, and the printer shows this file running.")
                     if (elapsed() >= until) break
                     sleep(1000)
                 }
+                otherPrint(job, lastState, lastFile, ::record)?.let { return it }
                 job = record(job, JobState.HELD, "The Start reply was lost and the printer does not show this job. The Start was not sent again.")
                 SendResult(false, job, "The printer did not confirm the Start, and it was not sent again (${outcome.detail}). The printer reports: ${seen.ifEmpty { "no answer" }}. Check the printer, then say in the job list whether it started.")
             }
