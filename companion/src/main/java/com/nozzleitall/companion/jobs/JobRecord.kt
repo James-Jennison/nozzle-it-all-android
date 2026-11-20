@@ -164,15 +164,28 @@ fun remoteName(requested: String, sha256: String, jobId: String): String {
 }
 
 /** Whether a file name the printer reports is this job's own file. The printer may report the leaf only. */
+/** How many reads in a row, the last of them the last read of the wait, must show the same other file running. */
+const val OTHER_PRINT_READS = 3
+
 /**
- * What a job is recorded as when its Start was sent and the wait for its own file to show as running has ended without
- * it. [lastState] and [lastFilename] are the printer's print_stats from the last read of that wait, and of no later
- * one: [JobState.OTHER_PRINT] only when the printer was then printing or paused on a file that is not this job's,
- * otherwise [JobState.HELD]. Hours later the same reading would say nothing, because this job could have run and
- * ended in between. The desktop's U1Jobs::unconfirmed_start_state.
+ * Kept through the wait that directly follows a Start, one [saw] for each read of the printer in order. It tells what a
+ * job whose own file never showed as running is recorded as when that wait ends: [JobState.OTHER_PRINT] only when the
+ * last [OTHER_PRINT_READS] reads all showed the printer printing or paused on one and the same file that is not this
+ * job's; otherwise [JobState.HELD]. One read is not enough: a printer can name the file of its last print for a moment
+ * while a new one takes hold. A read with no answer, with another state, with no file name or with this job's own file
+ * starts the count again. It is for that wait only: hours later the same readings would say nothing, because this job
+ * could have run and ended in between. And it is for printers that refuse a Start while they print (the Snapmaker U1,
+ * Klipper through Moonraker). The desktop's U1Jobs::OtherPrintWatch.
  */
-fun unconfirmedStartState(job: Job, lastState: String, lastFilename: String): JobState =
-    if ((lastState == "printing" || lastState == "paused") && lastFilename.isNotEmpty() && !isJobFile(job, lastFilename)) JobState.OTHER_PRINT else JobState.HELD
+class OtherPrintWatch(private val job: Job) {
+    var file = ""; private set
+    var reads = 0; private set
+    fun saw(state: String, filename: String) {
+        val other = (state == "printing" || state == "paused") && filename.isNotEmpty() && !isJobFile(job, filename)
+        if (!other) { file = ""; reads = 0 } else if (filename == file) reads++ else { file = filename; reads = 1 }
+    }
+    val verdict: JobState get() = if (reads >= OTHER_PRINT_READS) JobState.OTHER_PRINT else JobState.HELD
+}
 
 fun isJobFile(job: Job, reported: String): Boolean {
     if (reported.isEmpty() || job.remotePath.isEmpty()) return false

@@ -267,11 +267,20 @@ class StartSequenceTest {
 
     @Test fun onlyTheLastReadOfTheWaitDecidesAndOnlyAnotherFileRunning() {
         val job = Job("id", "192.168.1.50", "a".repeat(64), "cube-aaaa-bbbb.gcode", true, JobState.START_UNCONFIRMED)
-        assertEquals(JobState.OTHER_PRINT, unconfirmedStartState(job, "printing", "gcodes/other.gcode"))
-        assertEquals(JobState.OTHER_PRINT, unconfirmedStartState(job, "paused", "other.gcode"))
-        assertEquals(JobState.HELD, unconfirmedStartState(job, "printing", "gcodes/cube-aaaa-bbbb.gcode"))
-        assertEquals(JobState.HELD, unconfirmedStartState(job, "printing", ""))
-        for (state in listOf("standby", "complete", "cancelled", "error", "", "PRINTING")) assertEquals(state, JobState.HELD, unconfirmedStartState(job, state, "other.gcode"))
+        fun verdict(vararg reads: Pair<String, String>) = OtherPrintWatch(job).also { w -> reads.forEach { w.saw(it.first, it.second) } }.verdict
+        val other = "gcodes/other.gcode"; val own = "gcodes/cube-aaaa-bbbb.gcode"
+        assertEquals(JobState.OTHER_PRINT, verdict("printing" to other, "printing" to other, "printing" to other))
+        assertEquals(JobState.OTHER_PRINT, verdict("standby" to "", "" to "", "printing" to other, "paused" to other, "printing" to other))
+        assertEquals("too few", JobState.HELD, verdict("printing" to other, "printing" to other))
+        assertEquals("not the last reads", JobState.HELD, verdict("printing" to other, "printing" to other, "printing" to other, "complete" to other))
+        assertEquals("no answer at the end", JobState.HELD, verdict("printing" to other, "printing" to other, "printing" to other, "" to ""))
+        assertEquals("broken in between", JobState.HELD, verdict("printing" to other, "printing" to other, "standby" to other, "printing" to other, "printing" to other))
+        assertEquals("two other files", JobState.HELD, verdict("printing" to other, "printing" to other, "printing" to "gcodes/third.gcode"))
+        assertEquals("its own file", JobState.HELD, verdict("printing" to own, "printing" to own, "printing" to own))
+        assertEquals(JobState.HELD, verdict("printing" to own, "printing" to other, "printing" to other))
+        assertEquals("no file name", JobState.HELD, verdict("printing" to "", "printing" to "", "printing" to ""))
+        assertEquals("the printer's words, as it spells them", JobState.HELD, verdict("PRINTING" to other, "PRINTING" to other, "PRINTING" to other))
+        assertEquals(JobState.HELD, verdict())
         // Another print that ended before the wait did: the printer is idle at the last read, so it is a person's to say.
         val printer = FakePrinter(); var reads = 0
         printer.onStart = { printer.state = "printing"; printer.running = "other.gcode"; StartOutcome.Unknown("lost") }
