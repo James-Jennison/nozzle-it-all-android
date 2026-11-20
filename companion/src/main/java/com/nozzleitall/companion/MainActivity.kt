@@ -1,5 +1,6 @@
 package com.nozzleitall.companion
 
+import com.nozzleitall.companion.jobs.samePrinter
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.runtime.DisposableEffect
@@ -153,7 +154,7 @@ fun CompanionApp(model: PrintersViewModel = viewModel()) {
         AlertDialog(onDismissRequest = model::clearNotice, confirmButton = { TextButton(onClick = model::clearNotice) { Text("OK") } }, text = { Text(notice) })
     }
     when {
-        adding -> { BackHandler { adding = false }; AddPrinterScreen(onDone = { adding = false }, add = model::add) }
+        adding -> { BackHandler { adding = false }; AddPrinterScreen(state.printers, onDone = { adding = false }, add = model::add) }
         open != null -> { BackHandler { openId = null }; PrinterScreen(open, state.readings[open.id], state.busy[open.id], model, back = { openId = null }, remove = { model.remove(open.id); openId = null }) }
         else -> PrintersScreen(state, add = { adding = true }, open = { openId = it }, startNewList = model::startNewList)
     }
@@ -474,7 +475,7 @@ private fun PrinterScreen(printer: SavedPrinter, reading: Reading?, busy: Contro
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AddPrinterScreen(onDone: () -> Unit, add: (String, String, PrinterKind, String) -> String?) {
+private fun AddPrinterScreen(saved: List<SavedPrinter>, onDone: () -> Unit, add: (String, String, PrinterKind, String) -> String?) {
     var name by rememberSaveable { mutableStateOf("") }
     var address by rememberSaveable { mutableStateOf("") }
     var key by rememberSaveable { mutableStateOf("") }
@@ -501,12 +502,15 @@ private fun AddPrinterScreen(onDone: () -> Unit, add: (String, String, PrinterKi
         lookProblem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
         for (p in found) {
             val offered = HomeScan.offered(p)
+            // A printer that is already on the list is said to be, by the name it was given, and is not filled in again.
+            val already = saved.firstOrNull { samePrinter(it.address, p.address) }
             Surface(shape = RoundedCornerShape(16.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth().testTag("found")
-                .clickable(enabled = offered != null, onClickLabel = "Fill in this printer", role = Role.Button) { name = p.name; address = p.address; kind = offered!!; problem = null }) {
+                .clickable(enabled = offered != null && already == null, onClickLabel = "Fill in this printer", role = Role.Button) { name = p.name; address = p.address; kind = offered!!; problem = null }) {
                 Column(Modifier.padding(12.dp)) {
                     Text(p.name, style = MaterialTheme.typography.titleSmall)
                     Text("${p.detail}, at ${p.address}", style = MaterialTheme.typography.bodySmall)
-                    Text(if (offered != null) "Tap to fill it in below." else "Found, but this app does not show this kind of printer yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(when { already != null -> "Already added, as ${already.label}."; offered != null -> "Tap to fill it in below."; else -> "Found, but this app does not show this kind of printer yet." },
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }

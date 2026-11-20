@@ -26,8 +26,11 @@ import org.json.JSONObject
  * messages. Those are not plain questions, and this app does not show those makes yet.
  */
 object HomeScan {
-    /** The ports Moonraker answers on: its own, and the web port most printers put in front of it. */
-    val PORTS = listOf(7125, 80)
+    /**
+     * The ports Moonraker answers on: the web port most printers put in front of it, then its own. The web port first,
+     * so that a printer that answers on both is listed at its plain address, as its own screen shows it.
+     */
+    val PORTS = listOf(80, 7125)
 
     /**
      * The addresses to ask, given the phone's own address and the length of its network's prefix: the 254 neighbours
@@ -68,11 +71,27 @@ object HomeScan {
             val info = get(http, "$base/printer/info")?.optJSONObject("result")
             // The address is the one this phone asked, never one the answer names. The words the answer supplies are
             // only ever shown: they are cut to a line's length and anything that is not plain text is taken out.
-            return PrinterDiscovery.classifyMoonraker(plain(info?.optString("hostname"), 60), plain(info?.optString("app"), 60), plain(info?.optString("software_version"), 60),
-                if (port == 80) host else "$host:$port")
+            val version = plain(info?.optString("software_version"), 60)
+            val found = PrinterDiscovery.classifyMoonraker(plain(info?.optString("hostname"), 60), plain(info?.optString("app"), 60), version, if (port == 80) host else "$host:$port")
+            // One more read for a printer the version text did not place: what it is made of says more than what it is called.
+            val objects = if (found.kind == PrinterKind.GENERIC_KLIPPER) get(http, "$base/printer/objects/list")?.optJSONObject("result")?.optJSONArray("objects") else null
+            return asU1IfItIsOne(found, objects?.let { list -> (0 until list.length()).map { list.optString(it) } }.orEmpty(), version)
         }
         return null
     }
+
+    /** The Snapmaker U1's own object in Klipper, which this app's start checks for that printer read. No other printer has it. */
+    const val U1_OBJECT = "print_task_config"
+
+    /**
+     * A printer the version text placed as plain Klipper is a Snapmaker U1 all the same when it has the U1's own
+     * object. A U1 on other firmware than Snapmaker's (PAXX's, as on the Owner's own, version "2.0.0-paxx12-24") has a
+     * version text the printer clients' pattern for a U1 does not match, and was listed as plain Klipper.
+     */
+    fun asU1IfItIsOne(found: DiscoveredPrinter, objects: List<String>, version: String): DiscoveredPrinter =
+        if (found.kind == PrinterKind.GENERIC_KLIPPER && found.slicingModel == net.jamesjennison.klippercompanion.SlicingPrinterModel.GENERIC_KLIPPER && U1_OBJECT in objects)
+            found.copy(kind = PrinterKind.SNAPMAKER_U1, slicingModel = net.jamesjennison.klippercompanion.SlicingPrinterModel.SNAPMAKER_U1, detail = "Snapmaker U1" + (if (version.isNotBlank()) " ($version)" else ""))
+        else found
 
     /** Text from a device on the network, made safe to show: no control or format characters, no line breaks, bounded. */
     fun plain(text: String?, limit: Int): String = text.orEmpty().filter { !it.isISOControl() && Character.getType(it) != Character.FORMAT.toInt() }.trim().take(limit)

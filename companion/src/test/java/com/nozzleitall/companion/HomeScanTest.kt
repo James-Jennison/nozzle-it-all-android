@@ -50,4 +50,23 @@ class HomeScanTest {
         val cancelled = java.util.concurrent.atomic.AtomicBoolean(true)
         HomeScan.scan(listOf("127.0.0.1"), listOf(9), cancelled) { found++ }; assertEquals(0, found)
     }
+
+    @Test fun aU1IsKnownByWhatItIsMadeOfWhateverItsFirmwareCallsItself() {
+        val classify = net.jamesjennison.klippercompanion.PrinterDiscovery::classifyMoonraker
+        val u1Objects = listOf("gcode_move", "print_task_config", "filament_detect", "extruder", "extruder1")
+        // The Owner's own U1, on PAXX's firmware: the version text places it as plain Klipper.
+        val paxx = classify("lava", "", "2.0.0-paxx12-24", "192.168.1.243", false, false)
+        assertEquals(PrinterKind.GENERIC_KLIPPER, paxx.kind)
+        val seen = HomeScan.asU1IfItIsOne(paxx, u1Objects, "2.0.0-paxx12-24")
+        assertEquals(PrinterKind.SNAPMAKER_U1, seen.kind); assertEquals("Snapmaker U1 (2.0.0-paxx12-24)", seen.detail); assertEquals("lava", seen.name); assertEquals("192.168.1.243", seen.address)
+        // An ordinary Klipper printer stays one, and so does a Centauri Carbon on COSMOS, whatever objects it lists.
+        val voron = classify("voron", "", "v0.12.0-300", "192.168.1.9", false, false)
+        assertEquals(PrinterKind.GENERIC_KLIPPER, HomeScan.asU1IfItIsOne(voron, listOf("gcode_move", "extruder"), "v0.12.0-300").kind)
+        val carbon = classify("centauri-carbon-1", "OpenCentauri Cosmos", "Release - 26.10.1", "192.168.1.114", false, false)
+        assertEquals(carbon, HomeScan.asU1IfItIsOne(carbon, u1Objects, "Release - 26.10.1"))
+        // A U1 on Snapmaker's own firmware was already known by its version, and is left as it was.
+        val stock = classify("u1", "", "1.6.0.267_20260815150420", "192.168.1.7", false, false)
+        assertEquals(stock, HomeScan.asU1IfItIsOne(stock, u1Objects, "1.6.0.267_20260815150420")); assertEquals(PrinterKind.SNAPMAKER_U1, stock.kind)
+        assertEquals(listOf(80, 7125), HomeScan.PORTS)
+    }
 }
