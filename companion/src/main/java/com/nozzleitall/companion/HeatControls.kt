@@ -114,13 +114,21 @@ fun runHeat(service: PrinterService, action: HeatAction, target: Int, shown: Pri
         if (!printingNow || !samePrintStill(shown?.takeIf { it.state == "printing" || it.state == "paused" }, now))
             return ControlResult.NotSent("The printer is no longer on the print you were asked about, so nothing was sent. Look again.")
     } else if (printingNow) return ControlResult.NotSent("A print has begun on the printer since, so nothing was sent. Look again.")
+    // The heaters are read again last, so that what is sent goes to the nozzle in use now. A printer with several
+    // toolheads changes the one in use during a print, and the reading above is older by the question just asked.
+    val fresh = try { readHeat(service) } catch (e: Exception) { return ControlResult.NotSent("${plainError(e)} Nothing was sent.") }
+    when (val again = judgeHeat(action, fresh, target)) {
+        is HeatJudgement.No -> return ControlResult.NotSent("${again.sentence} Nothing was sent.")
+        is HeatJudgement.Allowed -> if (again.risk != judged.risk || heatScript(action, fresh, target) != heatScript(action, facts, target))
+            return ControlResult.NotSent("The nozzle in use changed while this was being checked, so nothing was sent. Look again.")
+    }
     val what = when (action) {
         HeatAction.HEATERS_OFF -> "Heaters off"
         HeatAction.SET_NOZZLE -> if (target == 0) "Nozzle off" else "Nozzle to $target °C"
         HeatAction.SET_BED -> if (target == 0) "Bed off" else "Bed to $target °C"
     }
     try {
-        service.command(PrinterCommand(what, "printer/gcode/script", mapOf("script" to heatScript(action, facts, target))))
+        service.command(PrinterCommand(what, "printer/gcode/script", mapOf("script" to heatScript(action, fresh, target))))
         return ControlResult.Done("The printer accepted: $what.")
     } catch (e: ApiFailure) {
         return ControlResult.ErrorAnswer("The printer answered \"$what\" with an error, not an acceptance: ${plainError(e)} It was sent once and not sent again. The temperatures on screen show what the printer did.")

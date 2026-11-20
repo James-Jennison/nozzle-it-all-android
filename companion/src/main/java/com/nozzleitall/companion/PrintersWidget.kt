@@ -122,9 +122,18 @@ class PrintersWidget : GlanceAppWidget() {
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
         /** From the background watching: these are the printers as just read. The widget is redrawn from them. */
-        fun show(context: Context, rows: List<WidgetRow>) { latest = WidgetReading(rows, System.currentTimeMillis()); redraw(context) }
+        fun show(context: Context, rows: List<WidgetRow>, mark: Long) {
+            // A reading that was begun before the last "ask again" is not shown: once the watching has stopped, nothing
+            // would ever replace it, and the widget would stand on an old reading.
+            synchronized(lock) { if (mark != asked) return; latest = WidgetReading(rows, System.currentTimeMillis()) }
+            redraw(context)
+        }
+        /** Taken by the watching before it reads the printers, and given back with what it read. */
+        fun mark(): Long = synchronized(lock) { asked }
+        private val lock = Any()
+        private var asked = 0L
         /** The watching has stopped, or the app was opened: what was read before is no longer vouched for, so the widget asks again. */
-        fun refresh(context: Context) { latest = null; redraw(context) }
+        fun refresh(context: Context) { synchronized(lock) { asked++; latest = null }; redraw(context) }
         private fun redraw(context: Context) {
             val app = context.applicationContext
             scope.launch { try { if (GlanceAppWidgetManager(app).getGlanceIds(PrintersWidget::class.java).isNotEmpty()) PrintersWidget().updateAll(app) } catch (_: Exception) { } }

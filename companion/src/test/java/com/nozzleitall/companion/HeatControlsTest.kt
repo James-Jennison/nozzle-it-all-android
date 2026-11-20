@@ -63,8 +63,9 @@ class HeatControlsTest {
 
     private class Fake(var state: String = "standby", var file: String = "", var active: String = "extruder", var bed: Boolean = true, val refuse: Boolean = false, val lose: Boolean = false, var down: Boolean = false, var seconds: Double? = null, var snapState: String? = null) : PrinterService {
         val sent = mutableListOf<String>()
+        var flipOnSnapshot: String? = null
         override val address = "http://127.0.0.1/"
-        override fun snapshot(): PrinterSnapshot = if (down) throw IOException("down") else PrinterSnapshot(true, snapState ?: state, file, printDuration = seconds)
+        override fun snapshot(): PrinterSnapshot { if (down) throw IOException("down"); flipOnSnapshot?.let { active = it }; return PrinterSnapshot(true, snapState ?: state, file, printDuration = seconds) }
         override fun catalog() = Catalog(emptyList(), emptyList(), emptyList(), emptyList())
         override fun image(camera: Camera) = ByteArray(0)
         override fun heaterStatus(heater: String): HeaterStatus {
@@ -81,6 +82,17 @@ class HeatControlsTest {
         assertTrue(runHeat(f, HeatAction.SET_NOZZLE, 215, null) is ControlResult.Done); assertEquals(listOf("SET_HEATER_TEMPERATURE HEATER=extruder1 TARGET=215"), f.sent)
         val g = Fake(); assertTrue(runHeat(g, HeatAction.SET_BED, 60, null) is ControlResult.Done); assertTrue(runHeat(g, HeatAction.HEATERS_OFF, 0, null) is ControlResult.Done)
         assertEquals(listOf("SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET=60", "TURN_OFF_HEATERS"), g.sent)
+    }
+
+    @Test fun aNozzleThatStoppedBeingTheOneInUseWhileItWasCheckedIsNotSet() {
+        // A printer with several toolheads changes the one in use during a print: between the first reading and the command.
+        val f = Fake(state = "printing", file = "a.gcode", active = "extruder", seconds = 100.0); f.flipOnSnapshot = "extruder1"
+        val r = runHeat(f, HeatAction.SET_NOZZLE, 215, PrinterSnapshot(true, "printing", "a.gcode", printDuration = 90.0))
+        assertTrue(r is ControlResult.NotSent && r.sentence.contains("nozzle in use changed")); assertTrue(f.sent.isEmpty())
+        // The bed is the same bed whichever nozzle is in use, so it is still set.
+        val g = Fake(state = "printing", file = "a.gcode", active = "extruder", seconds = 100.0); g.flipOnSnapshot = "extruder1"
+        assertTrue(runHeat(g, HeatAction.SET_BED, 60, PrinterSnapshot(true, "printing", "a.gcode", printDuration = 90.0)) is ControlResult.Done)
+        assertEquals(listOf("SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET=60"), g.sent)
     }
 
     @Test fun nothingIsSentWhenThePrinterNoLongerAllowsIt() {

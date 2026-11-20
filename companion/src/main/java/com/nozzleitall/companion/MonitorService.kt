@@ -63,8 +63,11 @@ class MonitorService : Service() {
                 // Notifications were turned off for the app after watching was turned on: there is nothing this can tell
                 // anyone, so it stops and the switch in the app shows off.
                 if (!canNotify(this)) { getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("on", false).apply(); stopSelf(); return }
+                val mark = PrintersWidget.mark()
                 val printers = (store.load() as? StoreRead.Loaded)?.printers
                 if (printers != null) {
+                    // A removed printer's id is kept only until the saved list no longer has it.
+                    forgotten.removeAll { id -> printers.none { it.id == id } }
                     // A printer that was removed or edited gets a new client; nothing is remembered about it.
                     for (id in services.keys.toList()) if (printers.none { it == services[id]?.first }) { closeQuietly(services.remove(id)?.second); known.remove(id); clearProgress(manager, id) }
                     // A printer that is no longer saved, whether or not it was ever reached, keeps no progress standing.
@@ -85,7 +88,7 @@ class MonitorService : Service() {
                         else if (snapshot != null || next?.toldOffline == true) clearProgress(manager, p.id)
                     }
                     // The widget on the home screen is kept in step with what was just read, at no further cost to the printers.
-                    PrintersWidget.show(this@MonitorService, printers.map { p -> WidgetRow(p.label, tileOf(readings[p.id])) })
+                    PrintersWidget.show(this@MonitorService, printers.map { p -> WidgetRow(p.label, tileOf(readings[p.id])) }, mark)
                     manager.notify(STATUS_ID, status(if (printers.isEmpty()) "No printers to watch." else if (printers.size == 1) "Watching 1 printer." else "Watching ${printers.size} printers."))
                 } else manager.notify(STATUS_ID, status("Your saved printers could not be read. Open the app."))
                 delay(PERIOD_MS)
@@ -131,7 +134,7 @@ class MonitorService : Service() {
     companion object {
         /**
          * A printer was removed: its progress goes now, not at the next reading, and a reading already under way does
-         * not put it back. A printer's id is never given to another printer, so the ids are kept for the process's life.
+         * not put it back. The id is dropped once a reading finds the saved list without it.
          */
         private val forgotten: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
         fun forget(context: Context, printerId: String) {
