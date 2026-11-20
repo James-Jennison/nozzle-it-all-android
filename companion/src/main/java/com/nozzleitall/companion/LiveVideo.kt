@@ -36,6 +36,7 @@ import net.jamesjennison.klippercompanion.ApiFailure
 import net.jamesjennison.klippercompanion.Camera
 import net.jamesjennison.klippercompanion.Moonraker
 import net.jamesjennison.klippercompanion.cameraResponse
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -118,7 +119,7 @@ suspend fun readPictures(client: OkHttpClient, address: String, stream: String, 
 fun MjpegVideo(address: String, camera: Camera, modifier: Modifier, description: String, onState: (VideoState) -> Unit) {
     val report by rememberUpdatedState(onState)
     var bitmap by remember(address, camera.stream) { mutableStateOf<android.graphics.Bitmap?>(null) }
-    val client = remember { OkHttpClient.Builder().connectTimeout(4, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS).retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build() }
+    val client = remember(address, camera.stream) { OkHttpClient.Builder().connectTimeout(4, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS).retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build() }
     DisposableEffect(address, camera.stream) { onDispose { client.dispatcher.cancelAll(); client.connectionPool.evictAll() } }
     LaunchedEffect(address, camera.stream) {
         var shown = 0L
@@ -137,6 +138,12 @@ fun MjpegVideo(address: String, camera: Camera, modifier: Modifier, description:
  * camera-streamer's WebRTC video, played by the phone's own web view from a page that is part of this app
  * (assets/camera.html). The page may talk to the camera's one address and to nothing else: every other request it
  * could make is answered with nothing, it cannot navigate, and it has no access to files or storage.
+ *
+ * What is trusted and what is not: the page and its script are this app's. The printer supplies only the answers to
+ * the signalling requests, which the script hands to the web view's own WebRTC and never runs as script. The page is
+ * given the camera's address as its own so that those requests are not cross-site. What remains is what WebRTC itself
+ * allows a camera to do: name network addresses for the video to come from. It can receive video and nothing else
+ * (one receive-only video line, no microphone, no camera of the phone's).
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -164,7 +171,9 @@ fun WebRtcVideo(address: String, camera: Camera, modifier: Modifier, description
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                    if (request.url.toString() == url && request.method == "POST") return null
+                    // The one request let through: the signalling POST to the camera's own address, compared as addresses and
+                    // not as text, so that a different spelling of the same address is not turned away.
+                    if (request.method == "POST" && request.url.toString().toHttpUrlOrNull() == endpoint) return null
                     return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
                 }
             }

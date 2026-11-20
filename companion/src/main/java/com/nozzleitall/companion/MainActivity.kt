@@ -1,5 +1,6 @@
 package com.nozzleitall.companion
 
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
@@ -244,8 +245,11 @@ private fun WatchSwitch() {
     }
 }
 
-/** How long a moving picture is given to show its first picture before still pictures are shown in its place. */
-private const val VIDEO_PATIENCE_MS = 15_000L
+/**
+ * How long a moving picture is given to show its first picture before still pictures are shown in its place. Longer
+ * than the player's own wait before it tries again (twenty seconds), so that it is not given up on mid-try.
+ */
+private const val VIDEO_PATIENCE_MS = 25_000L
 
 @Composable
 private fun CameraView(printer: SavedPrinter, model: PrintersViewModel) {
@@ -266,9 +270,12 @@ private fun CameraView(printer: SavedPrinter, model: PrintersViewModel) {
     // did not start in time; the person can ask for it again.
     var gaveUp by rememberSaveable(printer.id) { mutableStateOf(false) }
     var full by rememberSaveable(printer.id) { mutableStateOf(false) }
-    var video by remember(printer.id, gaveUp) { mutableStateOf(VideoState()) }
+    // One try of the moving picture: a new one each time the person asks again, and each time the picture is made
+    // large or small, because that builds the player anew. Each try has its own count of pictures and its own wait.
+    var tries by rememberSaveable(printer.id) { mutableStateOf(0) }
+    var video by remember(printer.id, tries, full) { mutableStateOf(VideoState()) }
     val live = kind != VideoKind.NONE && !gaveUp
-    if (live && started) LaunchedEffect(printer.id, camera) { delay(VIDEO_PATIENCE_MS); if (video.pictures == 0L) gaveUp = true }
+    if (live && started) LaunchedEffect(printer.id, camera, tries, full) { delay(VIDEO_PATIENCE_MS); if (video.pictures == 0L) gaveUp = true }
     val label = "Camera of ${printer.label}"
     val picture: @Composable (Modifier) -> Unit = { modifier ->
         val c = camera
@@ -283,7 +290,7 @@ private fun CameraView(printer: SavedPrinter, model: PrintersViewModel) {
         Box(Modifier.fillMaxSize().background(Color.Black).testTag("camera-full")) {
             picture(Modifier.fillMaxSize())
             // Over the picture, because a web view under it would keep the touch to itself.
-            Box(Modifier.matchParentSize().clickable(onClickLabel = "Close the large picture") { full = false })
+            Box(Modifier.matchParentSize().clickable(onClickLabel = "Close the large picture", role = Role.Button) { full = false })
             TextButton(onClick = { full = false }, modifier = Modifier.align(Alignment.TopEnd).padding(12.dp)) { Text("Close", color = Color.White) }
         }
     }
@@ -295,7 +302,7 @@ private fun CameraView(printer: SavedPrinter, model: PrintersViewModel) {
                 full -> Text("The camera is shown large.", Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall)
                 else -> Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)) {
                     picture(Modifier.fillMaxSize())
-                    Box(Modifier.matchParentSize().clickable(onClickLabel = "Show the camera large") { full = true }.testTag("camera-open"))
+                    Box(Modifier.matchParentSize().clickable(onClickLabel = "Show the camera large", role = Role.Button) { full = true }.testTag("camera-open"))
                 }
             }
             if (camera != null && !full) Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -306,7 +313,7 @@ private fun CameraView(printer: SavedPrinter, model: PrintersViewModel) {
                     video.pictures > 0 -> "Live video stopped for a moment. Trying again."
                     else -> "Live video: connecting."
                 }, Modifier.weight(1f).testTag("camera-line"), style = MaterialTheme.typography.bodySmall)
-                if (gaveUp) TextButton(onClick = { gaveUp = false }, modifier = Modifier.testTag("camera-retry")) { Text("Try live video") }
+                if (gaveUp) TextButton(onClick = { tries++; gaveUp = false }, modifier = Modifier.testTag("camera-retry")) { Text("Try live video") }
             }
         }
     }
