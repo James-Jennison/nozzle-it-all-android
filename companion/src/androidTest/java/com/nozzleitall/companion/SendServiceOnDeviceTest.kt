@@ -144,6 +144,28 @@ class SendServiceOnDeviceTest {
         } finally { giveTheJobFolderBack(); post("/sim/reset") }
     }
 
+    @Test fun aNozzleAndBedTemperatureAreSetAndSwitchedOffOnTheSimulatorFromThisPhone() {
+        assumeTrue(phase.isEmpty()); post("/sim/reset")
+        fun targets() = state().getJSONObject("targets")
+        val service = net.jamesjennison.klippercompanion.Moonraker(sim, "")
+        try {
+            val facts = readHeat(service)
+            // The simulator must be one that reports its configuration, as a real printer does (U1SIM_WEB_ROOT set).
+            assertTrue(facts.ready); assertTrue(facts.bed != null); val nozzle = facts.nozzle!!.heater
+            assertTrue("the simulator does not report its heaters' limits", heatRange(facts.nozzle!!) != null)
+            assertTrue(runHeat(service, HeatAction.SET_NOZZLE, 215, null) is ControlResult.Done); assertEquals(215.0, targets().getDouble(nozzle), 0.01)
+            // Only the nozzle in use was set.
+            for (other in listOf("extruder", "extruder1", "extruder2", "extruder3") - nozzle) assertEquals(other, 0.0, targets().getDouble(other), 0.01)
+            assertTrue(runHeat(service, HeatAction.SET_BED, 60, null) is ControlResult.Done); assertEquals(60.0, targets().getDouble("heater_bed"), 0.01)
+            assertEquals(215.0, readHeat(service).nozzle!!.target!!, 0.01)
+            // Beyond what the simulator's own configuration allows: not sent.
+            val limit = heatRange(readHeat(service).nozzle!!)!!.last
+            assertTrue(runHeat(service, HeatAction.SET_NOZZLE, limit + 1, null) is ControlResult.NotSent); assertEquals(215.0, targets().getDouble(nozzle), 0.01)
+            assertTrue(runHeat(service, HeatAction.HEATERS_OFF, 0, null) is ControlResult.Done)
+            assertEquals(0.0, targets().getDouble(nozzle), 0.01); assertEquals(0.0, targets().getDouble("heater_bed"), 0.01)
+        } finally { service.close(); post("/sim/reset") }
+    }
+
     @Test fun theSimulatorsCameraStreamIsReadAsPicturesOnThisPhone() {
         assumeTrue(phase.isEmpty())
         val client = okhttp3.OkHttpClient.Builder().connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS).readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)

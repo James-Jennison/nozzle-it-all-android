@@ -335,6 +335,63 @@ private fun StillPictures(printer: SavedPrinter, model: PrintersViewModel, modif
     }
 }
 
+private fun degrees(value: Double?): String = value?.let { "${Math.round(it)} °C" } ?: "not reported"
+
+/** The nozzle in use and the bed: what they are at, what they are set to, and the controls the desktop's rules allow. */
+@Composable
+private fun HeatCard(printer: SavedPrinter, shown: net.jamesjennison.klippercompanion.PrinterSnapshot?, model: PrintersViewModel) {
+    val owner = LocalLifecycleOwner.current
+    var facts by remember(printer.id) { mutableStateOf<HeatFacts?>(null) }
+    LaunchedEffect(printer, owner) { owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { model.heat(printer) { facts = it } } }
+    val busy = printer.id in model.state.collectAsStateWithLifecycle().value.heating
+    var setting by rememberSaveable(printer.id) { mutableStateOf<HeatAction?>(null) }
+    var typed by rememberSaveable(printer.id) { mutableStateOf("") }
+    val f = facts ?: return
+    val file = shown?.filename?.takeIf { f.inPrint }
+    setting?.let { action ->
+        val heater = f.of(action)
+        val target = typed.trim().toIntOrNull()
+        val judged = if (target == null) null else judgeHeat(action, f, target)
+        val range = heater?.let { heatRange(it) }
+        AlertDialog(onDismissRequest = { setting = null },
+            title = { Text(if (action == HeatAction.SET_NOZZLE) "Nozzle temperature" else "Bed temperature") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(typed, { typed = it.filter(Char::isDigit).take(3) }, label = { Text("Degrees Celsius") }, singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number), modifier = Modifier.testTag("heat-field"))
+                    Text(if (range != null) "0 switches it off. Otherwise ${range.first} to ${range.last} °C, which is what this printer allows." else "The printer does not report this heater's limits.", style = MaterialTheme.typography.bodySmall)
+                    if (f.inPrint) Text("This changes the print that is ${if (f.printState == "paused") "paused" else "running"}: ${file?.substringAfterLast('/') ?: "file not named"}.", style = MaterialTheme.typography.bodySmall)
+                    (judged as? HeatJudgement.No)?.let { Text(it.sentence, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                }
+            },
+            confirmButton = { TextButton(enabled = judged is HeatJudgement.Allowed, onClick = { setting = null; model.heatControl(printer.id, action, target ?: 0, file) }, modifier = Modifier.testTag("heat-set")) {
+                Text(if (target == 0) "Switch off" else if (f.inPrint) "Change this print" else "Set") } },
+            dismissButton = { TextButton(onClick = { setting = null }) { Text("Cancel") } })
+    }
+    Surface(shape = RoundedCornerShape(20.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth().testTag("heat-card")) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Temperatures", style = MaterialTheme.typography.titleSmall)
+            for ((action, name) in listOf(HeatAction.SET_NOZZLE to "Nozzle", HeatAction.SET_BED to "Bed")) {
+                val heater = f.of(action) ?: continue
+                // A printer with several toolheads: say which one this is, counting from one as its own screen does.
+                val which = if (action == HeatAction.SET_NOZZLE && heater.heater != "extruder") " ${(heater.heater.removePrefix("extruder").toIntOrNull() ?: 0) + 1}" else ""
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("$name$which: ${degrees(heater.temperature)}")
+                        Text(if ((heater.target ?: 0.0) > 0.0) "Set to ${degrees(heater.target)}" else "Off", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    OutlinedButton(onClick = { typed = heater.target?.takeIf { it > 0 }?.let { Math.round(it).toString() } ?: ""; setting = action }, enabled = !busy && f.ready,
+                        modifier = Modifier.testTag("heat-${action.name}")) { Text("Change") }
+                }
+            }
+            if (f.of(HeatAction.SET_BED) == null) Text("This printer reports no heated bed.", style = MaterialTheme.typography.bodySmall)
+            // Light by the desktop's rule: it only cools an idle printer, so it is sent at once.
+            if (judgeHeat(HeatAction.HEATERS_OFF, f) is HeatJudgement.Allowed && listOfNotNull(f.nozzle, f.bed).any { (it.target ?: 0.0) > 0.0 })
+                OutlinedButton(onClick = { model.heatControl(printer.id, HeatAction.HEATERS_OFF, 0, null) }, enabled = !busy, modifier = Modifier.testTag("heat-off")) { Text("Heaters off") }
+        }
+    }
+}
+
 @Composable
 private fun PrinterScreen(printer: SavedPrinter, reading: Reading?, busy: Control?, model: PrintersViewModel, back: () -> Unit, remove: () -> Unit) {
     var confirming by rememberSaveable { mutableStateOf(false) }
@@ -369,6 +426,7 @@ private fun PrinterScreen(printer: SavedPrinter, reading: Reading?, busy: Contro
         }
         if (printer.keyUnreadable) Text("This printer's saved key could not be read from the phone's key store, so it is being read without one. If the printer needs its key, remove it here and add it again.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        HeatCard(printer, shown, model)
         CameraView(printer, model)
         Text(printer.address, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         // Always there and never switched off, whatever else is on its way or whatever the printer last said (R14).

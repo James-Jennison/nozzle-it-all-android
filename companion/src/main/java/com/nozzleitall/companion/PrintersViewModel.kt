@@ -26,7 +26,9 @@ import net.jamesjennison.klippercompanion.PrinterSnapshot
 
 /** [busy]: the control being sent to each printer, by printer id. One at a time per printer. */
 data class UiState(val busy: Map<String, Control> = emptyMap(), val loaded: Boolean = false, val printers: List<SavedPrinter> = emptyList(), val readings: Map<String, Reading> = emptyMap(),
-                   val unreadable: String? = null, val notice: String? = null)
+                   val unreadable: String? = null, val notice: String? = null,
+                   /** The printers a temperature control is on its way to. One at a time per printer. */
+                   val heating: Set<String> = emptySet())
 
 /** The printer kinds this build shows. A kind is added here only once its screens have been run against a simulator or a printer. */
 val OFFERED_KINDS: List<Pair<PrinterKind, String>> = listOf(
@@ -145,6 +147,35 @@ class PrintersViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } finally { if (!urgent) _state.update { it.copy(busy = it.busy - printerId) } }
             _state.update { it.copy(notice = "${printer.label}: ${result.sentence}") }
+        }
+    }
+
+    /** Reads the printer's heaters every few seconds for as long as the caller stays active. */
+    suspend fun heat(printer: SavedPrinter, show: (HeatFacts?) -> Unit) = withContext(Dispatchers.IO) {
+        val service = try { serviceFor(printer) } catch (e: IllegalArgumentException) { show(null); return@withContext }
+        try {
+            while (kotlin.coroutines.coroutineContext.isActive) {
+                val facts = try { readHeat(service) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
+                if (kotlin.coroutines.coroutineContext.isActive) show(facts)
+                delay(4000)
+            }
+        } finally { try { service.close() } catch (_: Exception) { } }
+    }
+
+    /** Sends one temperature control. [shownFile] is the print the person was asked about, when one was running. */
+    fun heatControl(printerId: String, action: HeatAction, target: Int, shownFile: String?) {
+        val printer = _state.value.printers.firstOrNull { it.id == printerId } ?: return
+        if (printerId in _state.value.heating) return
+        _state.update { it.copy(heating = it.heating + printerId) }
+        viewModelScope.launch {
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    val service = try { serviceFor(printer) } catch (e: IllegalArgumentException) { return@withContext ControlResult.NotSent(plainError(e)) }
+                    try { runHeat(service, action, target, shownFile) } finally { try { service.close() } catch (_: Exception) { } }
+                }
+            } finally { _state.update { it.copy(heating = it.heating - printerId) } }
+            // An accepted control needs no notice: the temperatures on screen follow. Anything else is said.
+            if (result !is ControlResult.Done) _state.update { it.copy(notice = "${printer.label}: ${result.sentence}") }
         }
     }
 
