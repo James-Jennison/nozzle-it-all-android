@@ -43,12 +43,12 @@ class HistoryTest {
     }
 
     @Test fun aLengthThatIsNotKnownIsNotMadeUp() {
-        assertEquals("", historyLength(0, 5)); assertEquals("", historyLength(10, 5)); assertEquals("under a minute", historyLength(1, 59_000)); assertEquals("12 min", historyLength(1, 12 * 60_000 + 1))
+        assertEquals("", historyLength(0, 5)); assertEquals("", historyLength(10, 5)); assertEquals("under a minute", historyLength(1, 59_000)); assertEquals("12 min", historyLength(1, 12 * 60_000 + 1)); assertEquals("2 h", historyLength(1, 120 * 60_000 + 1))
     }
 
     @Test fun wordsFromARecordArePlainAndBounded() {
-        val line = historyLines(listOf(job("c", JobState.FAILED, 1, origin = Origin(fileName = "a\u0000b\n" + "x".repeat(300)), message = "m".repeat(2000))), emptyList(), utc).single()
-        assertTrue(line.file.length <= 120 && line.file.none { it.isISOControl() }); assertTrue(line.details.first().length <= 600)
+        val line = historyLines(listOf(job("c", JobState.FAILED, 1, origin = Origin(fileName = "a\u0000b\n\u202Egnp.exe" + "x".repeat(300)), message = "m".repeat(2000))), emptyList(), utc).single()
+        assertTrue(line.file.length <= 120 && line.file.none { it.isISOControl() }); assertTrue(line.file.startsWith("abgnp.exe")); assertTrue(line.details.first().length <= 600)
     }
 
     @Test fun unreadableRecordsAreCountedInWords() {

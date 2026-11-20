@@ -42,10 +42,11 @@ fun historyTone(job: Job): Tone = when (job.state) {
 fun historyLength(fromMillis: Long, toMillis: Long): String {
     if (fromMillis <= 0 || toMillis < fromMillis) return ""
     val minutes = (toMillis - fromMillis) / 60_000
-    return when { minutes < 1 -> "under a minute"; minutes < 60 -> "$minutes min"; else -> "${minutes / 60} h ${minutes % 60} min" }
+    return when { minutes < 1 -> "under a minute"; minutes < 60 -> "$minutes min"; minutes % 60 == 0L -> "${minutes / 60} h"; else -> "${minutes / 60} h ${minutes % 60} min" }
 }
 
-private fun plain(text: String, most: Int): String = text.filter { !it.isISOControl() }.trim().let { if (it.length > most) it.take(most - 1) + "…" else it }
+/** Control characters and the invisible ones that change the direction or joining of text are dropped. */
+private fun plain(text: String, most: Int): String = text.filter { !it.isISOControl() && Character.getType(it) != Character.FORMAT.toInt() }.trim().let { if (it.length > most) it.take(most - 1) + "…" else it }
 
 /**
  * The records as lines, newest first. [saved] gives a printer its name; a record whose printer is no longer saved is

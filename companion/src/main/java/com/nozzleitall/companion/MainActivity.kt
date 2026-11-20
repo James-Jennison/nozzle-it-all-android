@@ -210,6 +210,7 @@ private fun HistoryScreen(saved: List<SavedPrinter>, back: () -> Unit) {
     var read by remember { mutableStateOf<Pair<List<HistoryLine>, String?>?>(null) }
     var failed by remember { mutableStateOf(false) }
     LaunchedEffect(saved) {
+        failed = false
         try {
             read = withContext(Dispatchers.IO) {
                 val records = JobJournal(File(context.filesDir, SendService.JOBS), androidDirectorySync).loadAll()
