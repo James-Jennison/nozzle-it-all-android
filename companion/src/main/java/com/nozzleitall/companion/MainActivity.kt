@@ -92,6 +92,8 @@ class MainActivity : ComponentActivity() {
         // Once for each time the app's process starts, whatever the system hands back of an earlier screen: a process the
         // system stopped for memory comes back with saved state, and its interrupted send still has to be settled.
         if (settledThisProcess.compareAndSet(false, true)) settleWhatWasLeft()
+        // The widget, if one is on the home screen, is brought up to date when the app is opened.
+        PrintersWidget.refresh(applicationContext)
     }
 
     /**

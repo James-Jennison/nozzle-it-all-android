@@ -46,6 +46,7 @@ class MonitorService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
+        PrintersWidget.refresh(applicationContext)
         // At once, not when the loop gets round to it: the progress this service kept up is no longer kept up.
         try { val manager = getSystemService(NotificationManager::class.java); for (n in manager.activeNotifications) if (n.tag == TAG_PROGRESS) manager.cancel(n.tag, n.id) } catch (_: Exception) { }
         super.onDestroy()
@@ -55,6 +56,7 @@ class MonitorService : Service() {
         val store = PrinterStore(File(filesDir, "printers.json"), KeystoreSealer())
         val known = HashMap<String, Watched?>()
         val services = HashMap<String, Pair<SavedPrinter, PrinterService>>()
+        val readings = HashMap<String, Reading>()
         val manager = getSystemService(NotificationManager::class.java)
         try {
             while (scope.isActive) {
@@ -69,7 +71,9 @@ class MonitorService : Service() {
                     for (id in progressShown.toList()) if (printers.none { it.id == id }) clearProgress(manager, id)
                     for (p in printers) {
                         val service = services[p.id]?.second ?: try { serviceFor(p).also { services[p.id] = p to it } } catch (e: IllegalArgumentException) { null } ?: continue
-                        val snapshot = try { service.snapshot() } catch (e: Exception) { null }
+                        var why: String? = null
+                        val snapshot = try { service.snapshot() } catch (e: Exception) { why = plainError(e); null }
+                        readings[p.id] = if (snapshot != null) Reading(snapshot) else Reading(error = why)
                         val (next, notice) = watchStep(p.label, known[p.id], snapshot)
                         known[p.id] = next
                         if (notice != null) manager.notify(p.id.hashCode(), alert(notice))
@@ -80,6 +84,8 @@ class MonitorService : Service() {
                         if (going != null) { if (scope.isActive) { manager.notify(TAG_PROGRESS, p.id.hashCode(), progress(going)); progressShown += p.id } }
                         else if (snapshot != null || next?.toldOffline == true) clearProgress(manager, p.id)
                     }
+                    // The widget on the home screen is kept in step with what was just read, at no further cost to the printers.
+                    PrintersWidget.show(this@MonitorService, printers.map { p -> WidgetRow(p.label, tileOf(readings[p.id])) })
                     manager.notify(STATUS_ID, status(if (printers.isEmpty()) "No printers to watch." else if (printers.size == 1) "Watching 1 printer." else "Watching ${printers.size} printers."))
                 } else manager.notify(STATUS_ID, status("Your saved printers could not be read. Open the app."))
                 delay(PERIOD_MS)

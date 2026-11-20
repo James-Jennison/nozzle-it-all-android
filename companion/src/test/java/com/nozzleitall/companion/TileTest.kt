@@ -42,4 +42,14 @@ class TileTest {
         assertEquals("https://printer.example", normalAddress("https://printer.example"))
         assertEquals("", normalAddress("  "))
     }
+
+    @Test fun theWidgetShowsOnlyWhatIsRunningWhenSomethingIs() {
+        fun row(name: String, state: String, file: String = "") = WidgetRow(name, tileOf(Reading(net.jamesjennison.klippercompanion.PrinterSnapshot(true, state, file, 0.4f))))
+        val idle = row("A", "standby"); val printing = row("B", "printing", "gcodes/x.gcode"); val paused = row("C", "paused", "y.gcode"); val down = WidgetRow("D", tileOf(Reading(error = "No answer.")))
+        assertEquals(listOf(printing, paused), widgetRows(listOf(idle, printing, paused, down)))
+        assertEquals(listOf(idle, down), widgetRows(listOf(idle, down)))
+        assertEquals(emptyList<WidgetRow>(), widgetRows(emptyList()))
+        // A printer that prints without naming the file is not counted as running here, as on its tile.
+        val unnamed = row("E", "printing"); assertEquals(listOf(idle, unnamed), widgetRows(listOf(idle, unnamed)))
+    }
 }
