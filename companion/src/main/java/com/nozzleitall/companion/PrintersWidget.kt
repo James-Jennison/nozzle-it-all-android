@@ -53,6 +53,18 @@ data class WidgetRow(val label: String, val view: TileView)
  */
 fun widgetRows(all: List<WidgetRow>): List<WidgetRow> = all.filter { it.view.filename != null }.ifEmpty { all }
 
+/** The line under the rows: when they were read, and how many printers are left out because others are printing. */
+fun widgetFoot(all: List<WidgetRow>, readAt: String): String {
+    val left = all.size - widgetRows(all).size
+    return "Read at $readAt." + when (left) { 0 -> ""; 1 -> " 1 more printer is not printing."; else -> " $left more printers are not printing." }
+}
+
+/** What the widget was last given to show, and when it was read. */
+data class WidgetReading(val rows: List<WidgetRow>, val atMillis: Long)
+
+/** How long the widget waits for the printers when it has to ask them itself. */
+const val WIDGET_READ_MILLIS = 8_000L
+
 // The widget is drawn by the launcher, outside the app's own theme, so it carries its own colours. Dark, as the app is
 // by default; the violet is for what is under way and for what can be tapped.
 private val Back = Color(0xFF14121A)
@@ -72,11 +84,18 @@ class PrintersWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         // What the background watching last read, if it is running; otherwise the printers are asked now, all at once
         // so that one that does not answer does not hold the others up.
-        val rows = widgetRows(latest ?: readAll(context))
+        // The widget's own read is bounded, so that a printer that does not answer cannot hold the widget up.
+        val reading = latest ?: (kotlinx.coroutines.withTimeoutOrNull(WIDGET_READ_MILLIS) { WidgetReading(readAll(context), System.currentTimeMillis()) })
+        val all = reading?.rows
+        val rows = all?.let { widgetRows(it) } ?: emptyList()
+        val foot = when {
+            reading == null -> "The printers did not answer in time."
+            else -> widgetFoot(reading.rows, java.text.SimpleDateFormat("HH:mm", java.util.Locale.ROOT).format(java.util.Date(reading.atMillis)))
+        }
         val open = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         provideContent {
             Column(GlanceModifier.fillMaxSize().background(Back).cornerRadius(20.dp).padding(10.dp)) {
-                if (rows.isEmpty()) Box(GlanceModifier.fillMaxSize().clickable(actionStartActivity(open)), contentAlignment = Alignment.Center) {
+                if (reading != null && rows.isEmpty()) Box(GlanceModifier.fillMaxSize().clickable(actionStartActivity(open)), contentAlignment = Alignment.Center) {
                     Text("Add a printer in the app", style = TextStyle(color = ColorProvider(Plain)))
                 } else {
                     // A list that scrolls inside whatever room the launcher gives, so that many printers are not cut off.
@@ -85,6 +104,8 @@ class PrintersWidget : GlanceAppWidget() {
                             Column(GlanceModifier.fillMaxWidth()) { Row(row, open); if (index != rows.lastIndex) Spacer(GlanceModifier.height(8.dp)) }
                         }
                     }
+                    // What is shown is only as new as its reading, so the reading's time is always there.
+                    Text(foot, style = TextStyle(color = ColorProvider(Dim)), maxLines = 2)
                     Box(GlanceModifier.fillMaxWidth().height(48.dp).clickable(actionRunCallback<RefreshWidget>()), contentAlignment = Alignment.CenterStart) {
                         Text("Read again", style = TextStyle(color = ColorProvider(Violet), fontWeight = FontWeight.Bold))
                     }
@@ -95,11 +116,11 @@ class PrintersWidget : GlanceAppWidget() {
 
     companion object {
         /** What the background watching last read. Null when it is not running, or has not read yet. */
-        @Volatile private var latest: List<WidgetRow>? = null
+        @Volatile private var latest: WidgetReading? = null
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
         /** From the background watching: these are the printers as just read. The widget is redrawn from them. */
-        fun show(context: Context, rows: List<WidgetRow>) { latest = rows; redraw(context) }
+        fun show(context: Context, rows: List<WidgetRow>) { latest = WidgetReading(rows, System.currentTimeMillis()); redraw(context) }
         /** The watching has stopped, or the app was opened: what was read before is no longer vouched for, so the widget asks again. */
         fun refresh(context: Context) { latest = null; redraw(context) }
         private fun redraw(context: Context) {

@@ -35,4 +35,19 @@ class HomeScanTest {
         // Nothing listens on port 9 of this computer.
         assertNull(HomeScan.ask(HomeScan.client(200), "127.0.0.1", listOf(9), 200))
     }
+
+    @Test fun wordsFromADeviceOnTheNetworkAreOnlyEverPlainAndShort() {
+        assertEquals("printer", HomeScan.plain("  printer\n", 60)); assertEquals("ab", HomeScan.plain("a\u0000\u001b\u202eb", 60)); assertEquals("x".repeat(60), HomeScan.plain("x".repeat(5000), 60))
+        assertEquals("", HomeScan.plain(null, 60)); assertEquals("K1 Max", HomeScan.plain("K1 Max", 60))
+    }
+
+    @Test fun aSearchEndsAtItsTimeLimitAndHandsNothingOnAfterwards() {
+        // Addresses that do not answer (a range kept for documentation): the search is over by its limit, not by theirs.
+        val started = System.nanoTime(); var found = 0
+        HomeScan.scan((1..200).map { "192.0.2.$it" }, listOf(9), millis = 1200) { found++ }
+        val took = (System.nanoTime() - started) / 1_000_000
+        assertTrue("took $took ms", took < 4000); assertEquals(0, found)
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(true)
+        HomeScan.scan(listOf("127.0.0.1"), listOf(9), cancelled) { found++ }; assertEquals(0, found)
+    }
 }

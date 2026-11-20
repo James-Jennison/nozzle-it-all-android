@@ -66,11 +66,16 @@ object HomeScan {
             val server = get(http, "$base/server/info")?.optJSONObject("result") ?: continue
             if (!server.has("klippy_state") && !server.has("moonraker_version")) continue
             val info = get(http, "$base/printer/info")?.optJSONObject("result")
-            return PrinterDiscovery.classifyMoonraker(info?.optString("hostname").orEmpty(), info?.optString("app").orEmpty(), info?.optString("software_version").orEmpty(),
+            // The address is the one this phone asked, never one the answer names. The words the answer supplies are
+            // only ever shown: they are cut to a line's length and anything that is not plain text is taken out.
+            return PrinterDiscovery.classifyMoonraker(plain(info?.optString("hostname"), 60), plain(info?.optString("app"), 60), plain(info?.optString("software_version"), 60),
                 if (port == 80) host else "$host:$port")
         }
         return null
     }
+
+    /** Text from a device on the network, made safe to show: no control or format characters, no line breaks, bounded. */
+    fun plain(text: String?, limit: Int): String = text.orEmpty().filter { !it.isISOControl() && Character.getType(it) != Character.FORMAT.toInt() }.trim().take(limit)
 
     private fun get(http: OkHttpClient, url: String): JSONObject? = try {
         http.newCall(Request.Builder().url(url).header("Accept", "application/json").build()).execute().use { r ->
@@ -81,13 +86,22 @@ object HomeScan {
     fun client(connectMillis: Int = 400): OkHttpClient = OkHttpClient.Builder().connectTimeout(connectMillis.toLong(), TimeUnit.MILLISECONDS).readTimeout(1500, TimeUnit.MILLISECONDS)
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
 
-    /** Asks every host, many at once, and hands on each printer as it is found. Blocking; ends when all have been asked or [cancelled] is set. */
-    fun scan(hosts: List<String>, ports: List<Int> = PORTS, cancelled: AtomicBoolean = AtomicBoolean(false), onFound: (DiscoveredPrinter) -> Unit) {
-        val http = client(); val pool = Executors.newFixedThreadPool(32)
+    /** How long a whole search may take. What has not answered by then is not waited for. */
+    const val SEARCH_MILLIS = 15_000L
+
+    /**
+     * Asks every host, many at once, and hands on each printer as it is found. Blocking; it ends when all have been
+     * asked, when [cancelled] is set, or after [millis], whichever comes first, and hands nothing on after that.
+     */
+    fun scan(hosts: List<String>, ports: List<Int> = PORTS, cancelled: AtomicBoolean = AtomicBoolean(false), millis: Long = SEARCH_MILLIS, onFound: (DiscoveredPrinter) -> Unit) {
+        val http = client(); val pool = Executors.newFixedThreadPool(32); val over = AtomicBoolean(false)
+        val stopped = { cancelled.get() || over.get() }
         try {
-            val jobs = hosts.map { host -> pool.submit { if (!cancelled.get()) ask(http, host, ports)?.let { if (!cancelled.get()) onFound(it) } } }
-            for (job in jobs) try { job.get(20, TimeUnit.SECONDS) } catch (_: Exception) { }
-        } finally { pool.shutdownNow(); http.dispatcher.cancelAll(); http.connectionPool.evictAll() }
+            for (host in hosts) pool.execute { if (!stopped()) try { ask(http, host, ports)?.let { if (!stopped()) onFound(it) } } catch (_: Exception) { } }
+            pool.shutdown()
+            val until = System.nanoTime() + millis * 1_000_000
+            while (!pool.isTerminated && !cancelled.get() && System.nanoTime() < until) pool.awaitTermination(100, TimeUnit.MILLISECONDS)
+        } finally { over.set(true); pool.shutdownNow(); http.dispatcher.cancelAll(); http.connectionPool.evictAll() }
     }
 
     /** The kind to offer for a found printer, or null for one this app does not show yet. */

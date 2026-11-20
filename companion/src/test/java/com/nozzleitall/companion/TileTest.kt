@@ -51,5 +51,8 @@ class TileTest {
         assertEquals(emptyList<WidgetRow>(), widgetRows(emptyList()))
         // A printer that prints without naming the file is not counted as running here, as on its tile.
         val unnamed = row("E", "printing"); assertEquals(listOf(idle, unnamed), widgetRows(listOf(idle, unnamed)))
+        // What is left out is said, and so is when it was read.
+        assertEquals("Read at 12:17. 2 more printers are not printing.", widgetFoot(listOf(idle, printing, paused, down), "12:17"))
+        assertEquals("Read at 12:17. 1 more printer is not printing.", widgetFoot(listOf(idle, printing), "12:17")); assertEquals("Read at 09:05.", widgetFoot(listOf(idle, down), "09:05"))
     }
 }
