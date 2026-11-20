@@ -172,6 +172,33 @@ class SendServiceOnDeviceTest {
         assertTrue("a settle ran on the thread that draws the screen", refused)
     }
 
+    /**
+     * Run only with the system's time limit for this kind of background work shortened from outside (-e phase limit).
+     * One send is under way, its answer stalled, and a second waits behind it when the limit is reached.
+     */
+    @Test fun atTheSystemsTimeLimitWhatWaitsIsDroppedAndTheSendUnderWayEndsByItself() {
+        assumeTrue(phase == "limit"); post("/sim/reset"); claimTheJobFolder()
+        try {
+            post("/sim/fault", """{"silent_start":1}""")
+            onScreen()
+            val first = SendService.send(context, sim, "the simulator", "cube.gcode", gcode("sst-cube.gcode"), true, options)
+            val second = SendService.send(context, sim, "the simulator", "other.gcode", gcode("sst-other.gcode"), true, options)
+            // The system counts the limit only while the app is off the screen (seen on this phone: with the app on screen
+            // a three-second limit never came). So the person leaves the app while the send is under way.
+            instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME)
+            val dropped = reportOf(second, 120)
+            android.util.Log.i("SendServiceTest", "limit: second ok=${dropped.ok} sentence=${dropped.sentence}")
+            assertFalse(dropped.sentence, dropped.ok); assertTrue(dropped.sentence, dropped.sentence.contains("time limit") && dropped.sentence.contains("not taken up"))
+            // The first was under way. It is not interrupted: its answer never comes, it reads the printer, and binds.
+            val ended = reportOf(first, 240)
+            android.util.Log.i("SendServiceTest", "limit: first ok=${ended.ok} sentence=${ended.sentence}")
+            assertTrue(ended.sentence, ended.ok)
+            val jobs = journal().loadAll().jobs
+            assertEquals(JobState.PRINTING, jobs.single().state); assertTrue(jobs.single().recoveredFromLostAck)
+            assertEquals(1, state().getInt("startRequests")); assertEquals(1, state().getInt("startsExecuted"))
+        } finally { giveTheJobFolderBack(); post("/sim/reset") }
+    }
+
     /** Run 1 of 2: the start reaches the printer, its answer never comes, and the app is stopped from outside while it waits. */
     @Test fun killOneTheAppIsStoppedWhileAStartIsUnanswered() {
         assumeTrue(phase == "kill1"); post("/sim/reset"); claimTheJobFolder()
