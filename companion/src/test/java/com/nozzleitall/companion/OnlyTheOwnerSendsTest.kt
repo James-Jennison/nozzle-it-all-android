@@ -105,4 +105,32 @@ class OnlyTheOwnerSendsTest {
         for (bad in listOf("http://printer.example.com", "http://8.8.8.8", "ftp://192.168.1.50", "", "192.168.1.50", "http://user:pw@192.168.1.50", "http://192.168.1.50/?x=1"))
             assertNotNull(bad, addressRefusal(bad))
     }
+
+    @Test fun aPieceOfWorkIsEitherTakenUpOrDroppedNeverBoth() {
+        val works = WorkList<String>()
+        assertTrue(works.add(1, "a")); assertTrue(works.add(2, "b")); assertTrue(works.add(3, "c")); assertTrue(!works.add(2, "again"))
+        assertTrue(works.take(1)); assertTrue("taken once only", !works.take(1))
+        // The service is taken down while 1 is under way: 2 and 3 are dropped, 1 is not.
+        assertEquals(listOf("b", "c"), works.dropWaiting())
+        assertTrue("a dropped piece is not taken up afterwards", !works.take(2)); assertTrue(!works.take(3))
+        assertTrue("a piece under way cannot be dropped", !works.drop(1))
+        var idle = false; works.whenIdle { idle = true }; assertTrue("not idle while a piece is under way", !idle)
+        works.done(1); works.whenIdle { idle = true }; assertTrue(idle)
+        assertTrue("an unknown piece is not taken up", !works.take(99))
+        // A piece is waiting: not idle, and dropping it by number works once.
+        assertTrue(works.add(4, "d")); idle = false; works.whenIdle { idle = true }; assertTrue(!idle)
+        assertTrue(works.drop(4)); assertTrue(!works.drop(4)); assertTrue(!works.take(4))
+    }
+
+    @Test fun twoThreadsNeverBothGetAPiece() {
+        // The worker's claim against the service being taken down, many times over: each piece ends on exactly one side.
+        repeat(2000) { round ->
+            val works = WorkList<Int>(); works.add(1L, round)
+            var taken = false; var dropped = emptyList<Int>()
+            val start = java.util.concurrent.CountDownLatch(1)
+            val a = Thread { start.await(); taken = works.take(1L) }; val b = Thread { start.await(); dropped = works.dropWaiting() }
+            a.start(); b.start(); start.countDown(); a.join(); b.join()
+            assertTrue("round $round: taken=$taken dropped=$dropped", taken != dropped.isNotEmpty())
+        }
+    }
 }

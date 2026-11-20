@@ -33,6 +33,30 @@ internal sealed interface SendWork {
         val start: Boolean, val options: StartOptions) : SendWork
 }
 
+/**
+ * The pieces of work a service has taken on, each in exactly one state, every change made under one lock:
+ * waiting, then either under way and then gone, or dropped. A piece that was dropped is never taken up afterwards,
+ * and a piece that was taken up is never dropped: so "it was not taken up" and "it ran" can never both be said of one.
+ */
+internal class WorkList<T> {
+    private val waiting = LinkedHashMap<Long, T>()
+    private var underWay: Long? = null
+    /** Takes a piece on. False when that number is already known. */
+    fun add(id: Long, work: T): Boolean = synchronized(this) { if (id in waiting || underWay == id) false else { waiting[id] = work; true } }
+    /** The worker's claim: true exactly once for a piece that is still waiting. */
+    fun take(id: Long): Boolean = synchronized(this) { if (waiting.remove(id) == null) false else { underWay = id; true } }
+    /** The piece under way has ended. */
+    fun done(id: Long) = synchronized(this) { if (underWay == id) underWay = null }
+    /** Drops one waiting piece. False when it is not waiting (it is under way, ended or unknown). */
+    fun drop(id: Long): Boolean = synchronized(this) { waiting.remove(id) != null }
+    /** Drops every piece still waiting and returns them. The piece under way is not touched. */
+    fun dropWaiting(): List<T> = synchronized(this) { waiting.values.toList().also { waiting.clear() } }
+    /** Runs [then] while nothing is waiting and nothing is under way, under the same lock that takes work on. */
+    fun whenIdle(then: () -> Unit) = synchronized(this) { if (waiting.isEmpty() && underWay == null) then() }
+    /** Runs [body] under the lock, for what must change together with taking work on. */
+    fun <R> together(body: () -> R): R = synchronized(this) { body() }
+}
+
 /** Why a file may not be sent, or null. Only a file inside this app's own storage is sent: nothing else is this app's to read. */
 internal fun fileRefusal(path: String, ownFolders: List<File>): String? {
     val file = try { File(path).canonicalFile } catch (e: Exception) { return "The file's place on this phone could not be read." }
@@ -67,78 +91,75 @@ internal fun addressRefusal(address: String): String? =
  */
 class SendService : Service() {
     private val worker = Executors.newSingleThreadExecutor()
-    /** The pieces of work taken on and not yet reported, in the order they were asked for. Only touched under its own lock. */
-    private val waiting = LinkedHashMap<Long, SendWork>()
-    /** The piece the worker is on now, or 0. */
-    @Volatile private var running = 0L
-    /** The number of the newest request the system has handed over. */
-    @Volatile private var newestStartId = 0
+    private val works = WorkList<SendWork>()
+    /** The number of the newest request the system has handed over. Written under the work list's lock. */
+    private var newestStartId = 0
 
-    /** Stops the service when nothing is waiting, unless a newer request has arrived meanwhile: the system checks the number. */
-    private fun stopIfIdle() { if (synchronized(waiting) { waiting.isEmpty() }) stopSelf(newestStartId) }
+    /**
+     * Stops the service when nothing is waiting or under way. The check and the stop are one step with taking work on,
+     * and the system is given the newest request's number: if a newer request is already on its way to this service,
+     * the system does not stop it; if one comes after, it starts the service afresh.
+     */
+    private fun stopIfIdle() = works.whenIdle { stopSelf(newestStartId) }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        newestStartId = startId
         channels(this)
         val work = intent?.let { read(it) }
+        // Taken on before anything else, together with the request's number, so that the stop check cannot fall between.
+        val added = works.together { newestStartId = startId; work != null && works.add(work.id, work) }
         try {
             val notice = status(if (work is SendWork.Send) "Sending ${work.fileName} to ${work.label}." else "Checking what the printer is doing.")
             if (Build.VERSION.SDK_INT >= 34) startForeground(STATUS_ID, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) else startForeground(STATUS_ID, notice)
         } catch (e: Exception) {
             // The system will not let this run in the foreground now. A send is never made from a hidden background
-            // service that the system may stop at any moment, so nothing is sent.
-            if (work != null) finish(work, SendReport(work.id, false, NOT_ALLOWED + notTakenUp(work)))
+            // service that the system may stop at any moment. The piece has not been handed to the worker, so dropping
+            // it here is the end of it.
+            if (work != null && added && works.drop(work.id)) report(work, SendReport(work.id, false, NOT_ALLOWED + notTakenUp(work)))
             stopIfIdle(); return START_NOT_STICKY
         }
-        if (work == null) { stopIfIdle(); return START_NOT_STICKY }
-        synchronized(waiting) { waiting[work.id] = work }
+        if (work == null || !added) { stopIfIdle(); return START_NOT_STICKY }
         try {
             worker.execute {
-                // Dropped while it waited (the system's time limit, or the service being taken down): it was reported then.
-                if (synchronized(waiting) { work.id !in waiting }) return@execute
-                check(Thread.currentThread() != mainLooper.thread) { "the worker is never the thread that draws the screen" }
-                running = work.id
-                val report = try { run(work) } catch (e: Throwable) {
+                // The claim. A piece dropped while it waited (the system's time limit, the service taken down) was
+                // reported then and is not taken up now.
+                if (!works.take(work.id)) return@execute
+                val report = try {
+                    check(Thread.currentThread() != mainLooper.thread) { "the worker is never the thread that draws the screen" }
+                    run(work)
+                } catch (e: Throwable) {
                     SendReport(work.id, false, "The app stopped on a fault of its own part-way through. The job list shows what is known; nothing is sent again by itself.")
-                } finally { running = 0L }
-                finish(work, report)
-                stopIfIdle()
+                }
+                report(work, report); works.done(work.id); stopIfIdle()
             }
         } catch (e: java.util.concurrent.RejectedExecutionException) {
-            // The service was being taken down as this arrived. The piece is not taken up, and says so.
-            finish(work, SendReport(work.id, false, "The app was closing." + notTakenUp(work))); stopIfIdle()
+            // The service was being taken down as this arrived.
+            if (works.drop(work.id)) report(work, SendReport(work.id, false, "The app was closing." + notTakenUp(work)))
+            stopIfIdle()
         }
         return START_NOT_STICKY
     }
 
     private fun notTakenUp(work: SendWork): String = if (work is SendWork.Send) " ${work.fileName} was not taken up, so nothing of it was sent to the printer." else " Nothing was checked."
 
-    /** Reports a piece of work once, and shows the person the result of a send. */
-    private fun finish(work: SendWork, report: SendReport) {
-        synchronized(waiting) { waiting.remove(work.id) }
+    /** Makes a piece's one report known, and shows the person the result of a send. */
+    private fun report(work: SendWork, report: SendReport) {
         publish(report)
         if (work is SendWork.Send) try { getSystemService(NotificationManager::class.java).notify(RESULT_TAG, (work.id and 0x7fffffff).toInt(), result(work, report)) } catch (_: Exception) { }
     }
 
-    /** Every piece not yet reported gets its report now. The one under way is not interrupted by this; see [onDestroy]. */
-    private fun reportTheRest(why: String) {
-        val left = synchronized(waiting) { waiting.values.toList() }
-        for (work in left) finish(work, SendReport(work.id, false,
-            if (work.id == running) "$why A send was under way. The job list shows what is known, and what the printer did is read from the printer next time. Nothing is sent again by itself."
-            else why + notTakenUp(work)))
-    }
+    /**
+     * Every piece still waiting is dropped and reported as not taken up. The piece under way is left alone and gets
+     * no report from here: only the worker knows how it ended, and says so when it does. If the process is stopped
+     * first there is no report, and the job's record, last written before the step it was on, is what is known.
+     */
+    private fun dropTheRest(why: String) { for (work in works.dropWaiting()) report(work, SendReport(work.id, false, why + notTakenUp(work))) }
 
     /** The system's limit on this kind of foreground work was reached. Nothing is sent again; the next launch settles it. */
-    override fun onTimeout(startId: Int, fgsType: Int) { reportTheRest("The phone's time limit for background work was reached."); stopSelf() }
+    override fun onTimeout(startId: Int, fgsType: Int) { dropTheRest("The phone's time limit for background work was reached."); stopSelf() }
 
-    /**
-     * Pieces still waiting are reported as not taken up and are skipped by the worker. A piece under way is left to
-     * end by itself if the process lives; if it does not, its record stays as it was last written, which holds the
-     * printer until it is settled from the printer's own state.
-     */
-    override fun onDestroy() { reportTheRest("The app's background work was stopped."); worker.shutdown(); super.onDestroy() }
+    override fun onDestroy() { dropTheRest("The app's background work was stopped."); worker.shutdown(); super.onDestroy() }
 
     private fun run(work: SendWork): SendReport {
         val owner = SendOwner.get(File(filesDir, JOBS), androidDirectorySync)
@@ -205,10 +226,11 @@ class SendService : Service() {
         private val kept = LinkedHashMap<Long, SendReport>()
         /** The report of the piece of work that ended last. The job records, not this, are what is true after a relaunch. */
         val latest: StateFlow<SendReport?> get() = newest
-        /** The report for request [id], once there is one. The last hundred are kept. */
+        /** The report for request [id], once there is one. Only the last hundred are kept: ask while the request is fresh. */
         fun reportFor(id: Long): SendReport? = synchronized(kept) { kept[id] }
         private fun publish(report: SendReport) {
-            synchronized(kept) { if (report.id !in kept) { kept[report.id] = report; if (kept.size > 100) kept.remove(kept.keys.first()) } else return }
+            // A piece has one report: a waiting piece's comes from whoever drops it, a piece under way's from the worker.
+            synchronized(kept) { kept[report.id] = report; if (kept.size > 100) kept.remove(kept.keys.first()) }
             newest.value = report
         }
         private val ids = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())

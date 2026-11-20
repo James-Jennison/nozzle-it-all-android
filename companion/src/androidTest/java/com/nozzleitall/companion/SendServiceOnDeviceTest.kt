@@ -99,6 +99,7 @@ class SendServiceOnDeviceTest {
             onScreen()
             val first = SendService.send(context, sim, "the simulator", "cube.gcode", gcode("sst-cube.gcode"), true, options)
             val second = SendService.send(context, sim, "the simulator", "other.gcode", gcode("sst-other.gcode"), true, options)
+            // The service does its work one piece after another, so the settle runs once both sends have ended.
             val settle = SendService.settle(context, sim)
             val a = reportOf(first, 90); val b = reportOf(second, 90); val c = reportOf(settle, 90)
             assertTrue(a.sentence, a.ok); assertFalse(b.sentence, b.ok); assertTrue(c.sentence, c.ok)
