@@ -27,7 +27,7 @@ data class PrinterFile(val name: String, val bytes: Long, val modifiedSeconds: D
 const val MAX_FETCH_BYTES = 768L * 1024 * 1024
 const val MAX_LISTED = 500
 
-/** The printer's own list of G-code files, newest first. Names that are not plain, and anything that is not G-code, are left out. */
+/** The printer's own list of G-code files, newest first, all of them: the screen shows the newest [MAX_LISTED] and says so. Names that are not plain, and anything that is not G-code, are left out. */
 fun parsePrinterFiles(answer: String): List<PrinterFile>? {
     val list = try { JSONObject(answer).opt("result") as? JSONArray } catch (e: Exception) { null } ?: return null
     val files = ArrayList<PrinterFile>()
@@ -39,13 +39,13 @@ fun parsePrinterFiles(answer: String): List<PrinterFile>? {
         if (!plainFileName(name) || !name.lowercase().endsWith(".gcode") || bytes <= 0) continue
         files += PrinterFile(name, bytes, modified)
     }
-    return files.sortedWith(compareByDescending<PrinterFile> { it.modifiedSeconds }.thenBy { it.name }).take(MAX_LISTED)
+    return files.sortedWith(compareByDescending<PrinterFile> { it.modifiedSeconds }.thenBy { it.name })
 }
 
 /** A name this app will ask the printer for: no control or invisible characters, no climbing, not hidden, not over-long. */
 fun plainFileName(name: String): Boolean =
     name.isNotEmpty() && name.length <= 300 && name.none { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() || it == '\\' } &&
-        name.split('/').all { it.isNotEmpty() && it != "." && it != ".." && !it.startsWith(".") }
+        name.split('/').all { it.isNotEmpty() && it != "." && it != ".." && !it.startsWith(".") && it == it.trim() }
 
 fun sizeWords(bytes: Long): String = when {
     bytes >= 1024L * 1024 * 1024 -> "%.1f GB".format(java.util.Locale.ENGLISH, bytes / (1024.0 * 1024 * 1024))
@@ -55,31 +55,38 @@ fun sizeWords(bytes: Long): String = when {
 }
 
 /**
- * Which of the file's filaments the print uses, from the slicer's own line "; filament used [g] = a,b,c" (or [mm]).
- * Null when the file has no such line, or one that cannot be read plainly: then nothing is assumed unused.
+ * Which of the file's filaments the print uses, from the slicer's own lines "; filament used [g] = a,b,c" and
+ * "; filament used [mm] = a,b,c". Null, meaning "not known", when the file has neither line or when either of them
+ * cannot be read plainly: then nothing is assumed unused. A filament counts as used if either line gives it more than
+ * nothing (the weight is 0 where no density is set), and a filament that only one of the lines has is counted as used.
  */
 fun filamentsUsed(lines: Sequence<String>): List<Boolean>? {
-    var grams: List<Boolean>? = null; var mm: List<Boolean>? = null
-    for (line in lines) {
-        if (!line.startsWith("; filament used [")) continue
-        val unit = line.substringAfter('[').substringBefore(']'); if (unit != "g" && unit != "mm") continue
+    var grams: List<Double>? = null; var mm: List<Double>? = null; var unreadable = false
+    for (raw in lines) {
+        val line = raw.trim()
+        if (!line.startsWith("; filament used [", ignoreCase = true)) continue
+        val unit = line.substringAfter('[').substringBefore(']').lowercase(); if (unit != "g" && unit != "mm") continue
         val values = line.substringAfter('=', "").split(',').map { it.trim().toDoubleOrNull()?.takeIf { v -> v.isFinite() && v >= 0 } }
-        val read = if (values.isEmpty() || values.any { it == null }) null else values.map { it!! > 0 }
-        if (unit == "g") grams = read else mm = read
+        if (values.isEmpty() || values.any { it == null }) { unreadable = true; continue }
+        if (unit == "g") grams = values.map { it!! } else mm = values.map { it!! }
     }
-    // A filament counts as used if either line says so: the weight is 0 for a filament with no density set.
-    val a = grams; val b = mm
-    return when { a == null -> b; b == null || b.size != a.size -> a; else -> a.indices.map { a[it] || b[it] } }
+    if (unreadable || (grams == null && mm == null)) return null
+    val a = grams ?: emptyList(); val b = mm ?: emptyList()
+    return List(maxOf(a.size, b.size)) { i ->
+        val inBoth = (grams == null || i < a.size) && (mm == null || i < b.size)
+        !inBoth || (i < a.size && a[i] > 0) || (i < b.size && b[i] > 0)
+    }
 }
 
 /**
  * The first offer of which toolhead prints each filament: filament N on toolhead N. A filament the file does not use
  * is -1. A used filament beyond the printer's toolheads has no offer (null) and must be chosen by the person.
- * With [used] unknown, every filament the file was sliced for is taken to be used.
+ * With [used] unknown, every filament the file was sliced for is taken to be used; so is a filament the file was
+ * sliced for that the "used" lines do not reach.
  */
 fun offeredToolheads(used: List<Boolean>?, slicedFor: Int): List<Int?> {
-    val uses = used ?: List(slicedFor) { true }
-    return uses.mapIndexed { i, u -> if (!u) -1 else if (i < U1_TOOLHEADS) i else null }
+    val count = maxOf(used?.size ?: 0, slicedFor)
+    return List(count) { i -> val u = used == null || i >= used.size || used[i]; if (!u) -1 else if (i < U1_TOOLHEADS) i else null }
 }
 
 /** What was learned about a fetched file. */
@@ -124,8 +131,9 @@ class PrinterFiles(address: String, private val apiKey: String = "", private val
     /**
      * Fetches [wanted] into [into], which must be in the app's own storage. Written beside it first and moved into
      * place only when every byte the list promised has arrived, so a part of a file is never left under its name.
+     * [stopped] is asked between pieces: once it says yes nothing more is written and nothing is left behind.
      */
-    fun fetch(wanted: PrinterFile, into: File, progress: (Long) -> Unit = {}) {
+    fun fetch(wanted: PrinterFile, into: File, stopped: () -> Boolean = { false }, progress: (Long) -> Unit = {}) {
         if (!plainFileName(wanted.name)) throw IOException("That file's name is not one this app asks for.")
         if (wanted.bytes > MAX_FETCH_BYTES) throw IOException("That file is ${sizeWords(wanted.bytes)}, which is more than this phone fetches (${sizeWords(MAX_FETCH_BYTES)}).")
         val path = "/server/files/gcodes/" + wanted.name.split('/').joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
@@ -133,11 +141,14 @@ class PrinterFiles(address: String, private val apiKey: String = "", private val
         val http = open(path)
         try {
             if (http.responseCode != 200) throw IOException("The printer answered ${http.responseCode} for that file.")
+            // The printer says how long its answer is: if that is not the size it listed, the file has changed since.
+            val announced = http.getHeaderFieldLong("Content-Length", -1)
+            if (announced >= 0 && announced != wanted.bytes) throw IOException("The file on the printer is not the size it was listed with. It may have changed; read the list again.")
             var got = 0L
             http.inputStream.use { input -> part.outputStream().use { out ->
                 val buffer = ByteArray(256 * 1024)
                 while (true) {
-                    if (Thread.currentThread().isInterrupted) throw IOException("Stopped.")
+                    if (stopped() || Thread.currentThread().isInterrupted) throw IOException("Stopped.")
                     val n = input.read(buffer); if (n < 0) break
                     got += n; if (got > wanted.bytes) throw IOException("The printer sent more than the file's listed size. It may have changed; look again.")
                     out.write(buffer, 0, n); progress(got)
@@ -145,6 +156,7 @@ class PrinterFiles(address: String, private val apiKey: String = "", private val
                 out.fd.sync()
             } }
             if (got != wanted.bytes) throw IOException("Only ${sizeWords(got)} of ${sizeWords(wanted.bytes)} arrived.")
+            if (stopped()) throw IOException("Stopped.")
             if (!part.renameTo(into)) throw IOException("The file could not be kept on this phone.")
         } finally { http.disconnect(); part.delete() }
     }

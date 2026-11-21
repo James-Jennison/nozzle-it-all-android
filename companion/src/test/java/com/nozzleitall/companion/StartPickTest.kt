@@ -21,7 +21,7 @@ class StartPickTest {
 
     @Test fun onlyAPlainNameIsAskedFor() {
         for (ok in listOf("a.gcode", "dir/a b (1).gcode", "ünï.gcode")) assertTrue(ok, plainFileName(ok))
-        for (bad in listOf("", "/a.gcode", "a//b.gcode", "../a.gcode", "a/../b.gcode", "a/./b.gcode", ".a.gcode", "a\nb.gcode", "a\\b.gcode", "x".repeat(301))) assertFalse(bad, plainFileName(bad))
+        for (bad in listOf("", "/a.gcode", "a//b.gcode", "../a.gcode", "a/../b.gcode", "a/./b.gcode", ".a.gcode", "a\nb.gcode", "a\\b.gcode", " a.gcode", "a.gcode ", "d /a.gcode", "x".repeat(301))) assertFalse(bad, plainFileName(bad))
     }
 
     @Test fun theFilamentsAPrintUsesAreReadFromTheSlicersOwnLines() {
@@ -32,12 +32,20 @@ class StartPickTest {
         assertNull(filamentsUsed(sequenceOf("; filament used [g] = 1,abc")))
         assertNull(filamentsUsed(sequenceOf("; filament used [g] = 1,-2")))
         assertNull(filamentsUsed(sequenceOf("; filament used [g] = NaN")))
+        // One line that cannot be read makes the whole answer "not known", even beside one that can.
+        assertNull(filamentsUsed(sequenceOf("; filament used [g] = 1,abc", "; filament used [mm] = 5,0")))
+        // The two lines disagree about how many filaments there are: a filament only one of them has counts as used.
+        assertEquals(listOf(true, false, true, true), filamentsUsed(sequenceOf("; filament used [g] = 1,0", "; filament used [mm] = 9,0,0,0")))
+        // Spelling of the line: leading spaces and capitals do not hide it.
+        assertEquals(listOf(false, true), filamentsUsed(sequenceOf("  ; Filament Used [MM] = 0, 12")))
     }
 
     @Test fun theFirstOfferIsFilamentNOnToolheadNAndNothingIsGuessed() {
         assertEquals(listOf(0, -1, 2, -1), offeredToolheads(listOf(true, false, true, false), 4))
         // Not known which are used: every filament the file was sliced for is taken to be used.
         assertEquals(listOf(0, 1, 2, 3), offeredToolheads(null, 4)); assertEquals(emptyList<Int?>(), offeredToolheads(null, 0))
+        // Sliced for four, and the "used" lines reach only two: the two they do not reach are counted as used.
+        assertEquals(listOf(0, -1, 2, 3), offeredToolheads(listOf(true, false), 4))
         // A used filament beyond the four toolheads has no offer: the person chooses.
         assertEquals(listOf(0, -1, -1, -1, null, -1), offeredToolheads(listOf(true, false, false, false, true, false), 6))
     }
@@ -55,6 +63,62 @@ class StartPickTest {
             assertEquals(BlockerKind.ToolheadEmpty, earlyBlocker(picked, status("standby", "[false,true,true,true]"), map).kind)
             assertEquals(BlockerKind.PrinterUnreachable, earlyBlocker(picked, null, map).kind)
         } finally { f.delete() }
+    }
+
+    /** A printer made of one plain socket, for the fetch: each connection is answered once and closed. */
+    private fun withPrinter(body: ByteArray, announce: Long? = null, code: Int = 200, then: (PrinterFiles, List<String>) -> Unit) {
+        val asked = java.util.Collections.synchronizedList(ArrayList<String>())
+        val listener = java.net.ServerSocket(0, 8, java.net.InetAddress.getLoopbackAddress())
+        kotlin.concurrent.thread(isDaemon = true) { try { while (true) listener.accept().use { s ->
+            val input = s.getInputStream(); val head = StringBuilder()
+            while (!head.endsWith("\r\n\r\n")) { val b = input.read(); if (b < 0) break; head.append(b.toChar()) }
+            asked += head.lineSequence().first().substringBeforeLast(" HTTP/")
+            val out = s.getOutputStream()
+            try {
+                if (code != 200) out.write("HTTP/1.1 $code Other\r\nContent-Length: 0\r\nLocation: http://127.0.0.1:1/\r\nConnection: close\r\n\r\n".toByteArray())
+                else { out.write("HTTP/1.1 200 OK\r\nContent-Length: ${announce ?: body.size}\r\nConnection: close\r\n\r\n".toByteArray()); out.write(body) }
+                out.flush()
+            } catch (_: Exception) { }
+        } } catch (_: Exception) { } }
+        try { then(PrinterFiles("http://127.0.0.1:${listener.localPort}", connectMillis = 2000, readMillis = 2000), asked) } finally { listener.close() }
+    }
+    private fun folder() = java.nio.file.Files.createTempDirectory("fetch").toFile()
+
+    @Test fun aFileIsFetchedWholeOrNotKeptAtAll() {
+        val bytes = ByteArray(700_000) { (it % 251).toByte() }
+        val dir = folder()
+        try {
+            withPrinter(bytes) { printer, asked ->
+                val into = File(dir, "a.gcode"); var last = 0L
+                printer.fetch(PrinterFile("sub dir/a b.gcode", bytes.size.toLong(), 0.0), into) { last = it }
+                assertTrue(bytes.contentEquals(into.readBytes())); assertEquals(bytes.size.toLong(), last)
+                assertEquals(listOf("GET /server/files/gcodes/sub%20dir/a%20b.gcode"), asked)
+            }
+            fun refused(listed: Long, body: ByteArray = bytes, code: Int = 200, name: String = "a.gcode", stopped: () -> Boolean = { false }): String {
+                var said = ""
+                withPrinter(body, code = code) { printer, _ ->
+                    val into = File(dir, "x.gcode")
+                    try { printer.fetch(PrinterFile(name, listed, 0.0), into, stopped); said = "fetched" } catch (e: java.io.IOException) { said = e.message ?: "?" }
+                    assertFalse(into.exists()); assertFalse(File(dir, "x.gcode.part").exists())
+                }
+                return said
+            }
+            // The printer's file is not the size it was listed with: it has changed, and it is not kept.
+            assertTrue(refused(bytes.size + 1L).contains("not the size it was listed with"))
+            assertTrue(refused(bytes.size - 1L).contains("not the size it was listed with"))
+            assertTrue(refused(bytes.size.toLong(), code = 302).contains("302")); assertTrue(refused(bytes.size.toLong(), code = 404).contains("404"))
+            assertTrue(refused(MAX_FETCH_BYTES + 1).contains("more than this phone fetches"))
+            assertTrue(refused(bytes.size.toLong(), name = "../a.gcode").contains("not one this app asks for"))
+            // The screen was left while it was coming: nothing is kept.
+            assertEquals("Stopped.", refused(bytes.size.toLong(), stopped = { true }))
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun theListAndTheStateAreReadWithGetsOnly() {
+        withPrinter("""{"result":[{"path":"a.gcode","modified":5,"size":9}]}""".toByteArray()) { printer, asked ->
+            assertEquals(listOf(PrinterFile("a.gcode", 9, 5.0)), printer.list()); printer.status()
+            assertTrue(asked.toString(), asked.all { it.startsWith("GET ") }); assertEquals(2, asked.size)
+        }
     }
 
     @Test fun sizesAreSaidPlainly() {

@@ -277,6 +277,8 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
     var checking by remember { mutableStateOf(false) }
     val toolheads = remember { androidx.compose.runtime.mutableStateListOf<Int?>() }
     fun reader() = PrinterFiles(printer.address, printer.apiKey)
+    // Set when the screen is left: a fetch still under way stops writing and keeps nothing.
+    val left = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     suspend fun readList() {
         trouble = null; files = null
         try { files = withContext(Dispatchers.IO) { reader().list() } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { trouble = plainError(e) }
@@ -291,8 +293,12 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
                     // One fetched file is kept at a time, in the app's own storage, where the send service will take it from.
                     val folder = File(context.cacheDir, "picked").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
                     val into = File(folder, java.util.UUID.randomUUID().toString() + ".gcode")
-                    reader().fetch(file, into) { done -> fetching = file to done }
-                    readPicked(into, file.name) to reader().status()
+                    try {
+                        reader().fetch(file, into, stopped = left::get) { done -> fetching = file to done }
+                        val read = readPicked(into, file.name) to reader().status()
+                        if (left.get()) throw java.io.IOException("Stopped.")
+                        read
+                    } catch (e: Exception) { into.delete(); throw e }
                 }
                 toolheads.clear(); toolheads.addAll(offeredToolheads(got.first.used, got.first.facts.nozzles.size))
                 status = got.second; picked = got.first
@@ -300,7 +306,8 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
         }
     }
     // The fetched copy is this screen's own: it goes when the screen is left, so no file is kept that nothing will use.
-    DisposableEffect(Unit) { onDispose { Thread { try { File(context.cacheDir, "picked").listFiles()?.forEach { it.delete() } } catch (_: Exception) { } }.start() } }
+    // A fetch under way is told first, and deletes its own file when it stops; what was already fetched is deleted here.
+    DisposableEffect(Unit) { onDispose { left.set(true); Thread { try { File(context.cacheDir, "picked").listFiles()?.forEach { it.delete() } } catch (_: Exception) { } }.start() } }
     val chosen = picked
     BackHandler(enabled = chosen != null) { picked = null }
     Page(if (chosen == null) "Files on ${printer.label}" else "Ready to start?", back = { if (chosen != null) picked = null else back() }) {
@@ -344,7 +351,8 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
                     list != null -> {
                         Text("Choose a file to get it ready. It is fetched to this phone and checked; nothing on the printer is changed.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         val stamp = remember { java.text.SimpleDateFormat("d MMM yyyy, HH:mm", java.util.Locale.ENGLISH) }
-                        for (f in list) {
+                        if (list.size > MAX_LISTED) Text("The printer has ${list.size} files. The newest $MAX_LISTED are shown.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        for (f in list.take(MAX_LISTED)) {
                             val shape = RoundedCornerShape(20.dp)
                             Surface(shape = shape, tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth().clip(shape).clickable(onClickLabel = "Get ${f.name} ready", onClick = { choose(f) })) {
                                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
