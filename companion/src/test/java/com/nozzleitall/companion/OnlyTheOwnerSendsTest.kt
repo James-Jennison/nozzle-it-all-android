@@ -60,13 +60,15 @@ class OnlyTheOwnerSendsTest {
         assertEquals(listOf("java/com/nozzleitall/companion/Controls.kt", "java/com/nozzleitall/companion/HeatControls.kt", "java/com/nozzleitall/companion/SpeedControl.kt"), where("\\bPrinterCommand\\s*\\("))
     }
 
-    @Test fun noScreenAsksTheSendServiceYet() {
-        // The gate for starting from the phone (contract section 8a) is not closed. Until it is, nothing in the app
-        // but the service itself so much as names it; the day a screen does, this is changed on purpose and reviewed.
-        // What a screen may do: ask, at launch, for an interrupted send to be settled, which sends nothing.
+    @Test fun onlyTheStartScreenAsksTheSendServiceToSendAndInOnePlace() {
+        // The gate for starting from the phone (contract section 8a) was opened for the phone by the Owner on
+        // 20 November 2026. One screen asks, in one place, after one question; this is changed only on purpose and
+        // with a review at the highest tier. Settling at launch sends nothing.
         val activity = "java/com/nozzleitall/companion/MainActivity.kt"
         assertEquals(listOf(activity, service), where(namesTheService))
-        assertEquals(emptyList<String>(), where("\\bSendService\\s*\\.\\s*send\\b"))
+        val asksToSend = "\\bSendService\\s*\\.\\s*send\\b"
+        assertEquals(listOf(activity), where(asksToSend))
+        assertEquals(1, Regex(asksToSend).findAll(code(sources.getValue(activity))).count())
         assertEquals(listOf(activity), where("\\bSendService\\s*\\.\\s*settle\\b"))
     }
 

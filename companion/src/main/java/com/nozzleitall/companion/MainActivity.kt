@@ -125,6 +125,8 @@ class MainActivity : ComponentActivity() {
                         ?.filter { it.kind == PrinterKind.SNAPMAKER_U1 }?.map { it.address } ?: return@Thread
                     val jobs = JobJournal(File(app.filesDir, SendService.JOBS), androidDirectorySync).loadAll().jobs
                     for (address in printersToSettle(jobs, u1s)) SendService.settle(app, address)
+                    // A file handed to a send whose screen was left before the outcome: gone after a day.
+                    File(app.cacheDir, SENDING_FOLDER).listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > 24 * 3600_000L) it.delete() }
                 } catch (_: Exception) {
                     // Nothing readable, or a fault: the next start of the app, or the next send to that printer, settles it.
                     settledThisProcess.set(false)
@@ -261,9 +263,13 @@ private fun HistoryCard(line: HistoryLine) {
 
 /**
  * The files on a U1, and one of them got ready to start: fetched to this phone, read, and checked against the printer
- * as it is now, with which toolhead prints each filament. Everything on this screen reads. The gate for starting from
- * the phone (contract section 8a) is not closed, so there is no start here yet, and the screen says so.
+ * as it is now, with which toolhead prints each filament. Up to the press everything on this screen reads. The press,
+ * after one question, hands the file and the toolheads to the app's one send service: this screen sends nothing itself.
+ * The gate for starting from the phone (contract section 8a) was opened for the phone by the Owner on 20 November 2026.
  */
+/** In the app's cache: the files handed to the send service from the start screen. */
+private const val SENDING_FOLDER = "sending"
+
 @Composable
 private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
     val context = LocalContext.current.applicationContext
@@ -276,6 +282,17 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
     var status by remember { mutableStateOf<org.json.JSONObject?>(null) }
     var checking by remember { mutableStateOf(false) }
     val toolheads = remember { androidx.compose.runtime.mutableStateListOf<Int?>() }
+    var bedLevel by rememberSaveable { mutableStateOf(true) }
+    var asking by remember { mutableStateOf(false) }
+    // Once a start has been asked for, this screen asks for no other: it shows that one's outcome.
+    var sent by remember { mutableStateOf<Pair<Long, String>?>(null) }
+    var handedOver by remember { mutableStateOf<File?>(null) }
+    var outcome by remember { mutableStateOf<SendReport?>(null) }
+    sent?.let { (id, _) -> LaunchedEffect(id) {
+        while (outcome == null) { outcome = SendService.reportFor(id); if (outcome == null) delay(400) }
+        // The send has ended, whichever way: the copy it worked from is no longer needed by anything.
+        handedOver?.let { file -> withContext(Dispatchers.IO) { file.delete() } }
+    } }
     fun reader() = PrinterFiles(printer.address, printer.apiKey)
     // Set when the screen is left: a fetch still under way stops writing and keeps nothing.
     val left = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
@@ -309,11 +326,39 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
     // A fetch under way is told first, and deletes its own file when it stops; what was already fetched is deleted here.
     DisposableEffect(Unit) { onDispose { left.set(true); Thread { try { File(context.cacheDir, "picked").listFiles()?.forEach { it.delete() } } catch (_: Exception) { } }.start() } }
     val chosen = picked
-    BackHandler(enabled = chosen != null) { picked = null }
-    Page(if (chosen == null) "Files on ${printer.label}" else "Ready to start?", back = { if (chosen != null) picked = null else back() }) {
+    BackHandler(enabled = chosen != null && sent == null) { picked = null }
+    val asked = sent
+    if (asking && chosen != null && asked == null) AlertDialog(onDismissRequest = { asking = false },
+        title = { Text("Start this print?") },
+        text = { Text("${chosen.name} on ${printer.label}. The printer heats up and moves as soon as it accepts. Make sure the bed is clear." +
+            (if (bedLevel) " The bed is levelled first." else " The bed is not levelled first."), Modifier.verticalScroll(rememberScrollState())) },
+        confirmButton = { TextButton(modifier = Modifier.testTag("start-confirm"), onClick = {
+            asking = false
+            // The file goes out of this screen's folder into the one the send works from, so that leaving the screen
+            // does not delete it; the app's one send service does the rest, and is the only thing that sends.
+            val handed = File(File(context.cacheDir, SENDING_FOLDER).apply { mkdirs() }, chosen.file.name)
+            if (!chosen.file.renameTo(handed)) trouble = "The file could not be handed over on this phone. Nothing was sent."
+            else { handedOver = handed; sent = SendService.send(context, printer.address, printer.label, chosen.name.substringAfterLast('/'), handed, true,
+                com.nozzleitall.companion.jobs.StartOptions(toolheads.map { it ?: -1 }, bedLevel = bedLevel)) to chosen.name }
+        }) { Text("Start print") } },
+        dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } })
+    Page(if (asked != null) "Starting" else if (chosen == null) "Files on ${printer.label}" else "Ready to start?", back = { if (asked == null && chosen != null) picked = null else back() }) {
         val busy = fetching
         when {
             refused != null -> Text(refused)
+            asked != null -> {
+                Text(asked.second, style = MaterialTheme.typography.titleMedium)
+                val report = outcome
+                if (report == null) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth().clip(CircleShape))
+                    Text("Being sent to ${printer.label}, checked there, and started. Nothing is sent twice.")
+                    Text("You can leave this screen. The outcome is kept in History and, if notifications are allowed, shown as one.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    Text(report.sentence, style = MaterialTheme.typography.titleMedium, color = if (report.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag(if (report.ok) "start-ok" else "start-not"))
+                    OutlinedButton(onClick = back) { Text("Back to ${printer.label}") }
+                }
+            }
             chosen != null -> {
                 Text(chosen.name, style = MaterialTheme.typography.titleMedium)
                 Text(listOf(sizeWords(chosen.file.length()), chosen.facts.printerModel.ifBlank { "no printer named in the file" }).joinToString(" · "), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -334,7 +379,14 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
                 OutlinedButton(enabled = !checking, onClick = { checking = true; scope.launch { try { status = withContext(Dispatchers.IO) { reader().status() } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { status = null } finally { checking = false } } }) {
                     Text(if (checking) "Looking" else "Look at the printer again")
                 }
-                Text("Starting a print from this phone is not switched on yet. Nothing is sent from this screen.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Level the bed before the print", Modifier.weight(1f))
+                    Switch(checked = bedLevel, onCheckedChange = { bedLevel = it }, modifier = Modifier.testTag("bed-level"))
+                }
+                trouble?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                // Offered only when the check above finds nothing against it. The send makes the same check again itself.
+                Button(enabled = sentence.isEmpty() && !checking, onClick = { asking = true }, modifier = Modifier.testTag("start-print")) { Text("Start this print") }
+                Text("One question is asked before anything is sent.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             busy != null -> {
                 Text("Fetching ${busy.first.name}", style = MaterialTheme.typography.titleMedium)
