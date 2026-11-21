@@ -270,6 +270,8 @@ private fun HistoryCard(line: HistoryLine) {
  */
 /** In the app's cache: the files handed to the send service from the start screen. */
 private const val SENDING_FOLDER = "sending"
+/** Made once in each run of the app, and never the same twice. */
+private val THIS_PROCESS: String = java.util.UUID.randomUUID().toString()
 /** How long the start screen waits to hear how a send ended. Longer than an upload, its check and the wait for the print to show. */
 private const val START_REPORT_WAIT_MS = 20 * 60_000L
 
@@ -294,12 +296,17 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
     var sentId by rememberSaveable { mutableStateOf(0L) }
     var sentName by rememberSaveable { mutableStateOf("") }
     var handedPath by rememberSaveable { mutableStateOf("") }
+    // The process the request was made in. The send service's reports live only as long as that process: in another
+    // one there is no report to wait for, and a number must never be matched against another process's reports.
+    var sentIn by rememberSaveable { mutableStateOf("") }
     var outcome by remember { mutableStateOf<SendReport?>(null) }
     var notKnownHere by rememberSaveable { mutableStateOf(false) }
     val sent = if (sentId != 0L) sentId to sentName else null
     if (sentId != 0L) LaunchedEffect(sentId) {
         // The send service keeps its reports only while the app's process lives. A report that does not come in the
         // time a send can take is not waited for for ever, and is never taken for a start.
+        if (notKnownHere) return@LaunchedEffect
+        if (sentIn != THIS_PROCESS) { notKnownHere = true; return@LaunchedEffect }
         val until = android.os.SystemClock.elapsedRealtime() + START_REPORT_WAIT_MS
         while (outcome == null && android.os.SystemClock.elapsedRealtime() < until) { outcome = SendService.reportFor(sentId); if (outcome == null) delay(400) }
         if (outcome == null) notKnownHere = true
@@ -361,7 +368,7 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
             val handed = File(File(context.cacheDir, SENDING_FOLDER).apply { mkdirs() }, chosen.file.name)
             if (!chosen.file.renameTo(handed)) trouble = "The file could not be handed over on this phone. Nothing was sent."
             else {
-                handedPath = handed.path; sentName = chosen.name
+                handedPath = handed.path; sentName = chosen.name; sentIn = THIS_PROCESS
                 sentId = SendService.send(context, printer.address, printer.label, chosen.name.substringAfterLast('/'), handed, true,
                     com.nozzleitall.companion.jobs.StartOptions(question.first, bedLevel = question.second), expectedSha256 = chosen.sha256)
             }
