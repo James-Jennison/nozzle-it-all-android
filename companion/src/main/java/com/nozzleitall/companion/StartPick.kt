@@ -90,12 +90,14 @@ fun offeredToolheads(used: List<Boolean>?, slicedFor: Int): List<Int?> {
 }
 
 /** What was learned about a fetched file. */
-class PickedFile(val file: File, val name: String, val facts: GcodeFacts, val used: List<Boolean>?)
+/** [sha256] is of the bytes that were read: the send is told it, and refuses any other bytes. */
+class PickedFile(val file: File, val name: String, val facts: GcodeFacts, val used: List<Boolean>?, val sha256: String)
 
 fun readPicked(file: File, name: String): PickedFile {
     val facts = file.inputStream().use { readGcodeFacts(it) }
     val used = file.bufferedReader(Charsets.ISO_8859_1).useLines { filamentsUsed(it) }
-    return PickedFile(file, name, facts, used)
+    val digest = com.nozzleitall.companion.jobs.sha256Hex(file) ?: throw IOException("The fetched file could not be read.")
+    return PickedFile(file, name, facts, used, digest)
 }
 
 /** Reads from one printer, each call one request that changes nothing on it. */

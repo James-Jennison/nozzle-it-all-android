@@ -56,6 +56,7 @@ class StartPickTest {
             f.writeText("; printer_model = Snapmaker U1\n; nozzle_diameter = 0.4,0.4,0.4,0.4\nG28\nG1 X1\n; filament used [g] = 3.1,0,0,0\n")
             val picked = readPicked(f, "a.gcode")
             assertEquals(listOf(true, false, false, false), picked.used); assertEquals(4, picked.facts.nozzles.size)
+            assertEquals(com.nozzleitall.companion.jobs.sha256Hex(f), picked.sha256); assertEquals(64, picked.sha256.length)
             val map = offeredToolheads(picked.used, picked.facts.nozzles.size).map { it!! }
             fun status(state: String, loaded: String) = JSONObject("""{"print_stats":{"state":"$state"},"print_task_config":{"filament_exist":$loaded},"extruder":{"nozzle_diameter":0.4}}""")
             assertEquals(BlockerKind.None, earlyBlocker(picked, status("standby", "[true,false,false,false]"), map).kind)

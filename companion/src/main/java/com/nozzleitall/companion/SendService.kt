@@ -30,7 +30,7 @@ internal sealed interface SendWork {
     val address: String
     class Settle(override val id: Long, override val address: String) : SendWork
     class Send(override val id: Long, override val address: String, val label: String, val fileName: String, val path: String,
-        val start: Boolean, val options: StartOptions) : SendWork
+        val start: Boolean, val options: StartOptions, val expectedSha256: String = "") : SendWork
 }
 
 /**
@@ -184,7 +184,7 @@ class SendService : Service() {
                 // cannot be here, because this worker does one piece at a time; and the owner refuses a second send to a
                 // printer by itself.
                 owner.settle(link)
-                val result = owner.send(link, SendRequest(work.fileName, file, work.start, work.options))
+                val result = owner.send(link, SendRequest(work.fileName, file, work.start, work.options, expectedSha256 = work.expectedSha256))
                 SendReport(work.id, result.ok, result.sentence, result.job)
             }
         }
@@ -199,7 +199,7 @@ class SendService : Service() {
                 val fileName = intent.getStringExtra(X_FILE_NAME) ?: return null; val path = intent.getStringExtra(X_PATH) ?: return null
                 fun flag(key: String): Boolean? = if (intent.hasExtra(key)) intent.getBooleanExtra(key, false) else null
                 val options = StartOptions(intent.getIntArrayExtra(X_TOOLHEADS)?.toList() ?: emptyList(), flag(X_BED_LEVEL), flag(X_FLOW), flag(X_SHAPER), flag(X_TIME_LAPSE))
-                SendWork.Send(id, address, intent.getStringExtra(X_LABEL) ?: "the printer", fileName, path, intent.getBooleanExtra(X_START, false), options)
+                SendWork.Send(id, address, intent.getStringExtra(X_LABEL) ?: "the printer", fileName, path, intent.getBooleanExtra(X_START, false), options, intent.getStringExtra(X_SHA256) ?: "")
             }
             else -> null
         }
@@ -228,7 +228,7 @@ class SendService : Service() {
         private const val ACTION_SETTLE = "com.nozzleitall.companion.SETTLE"
         private const val X_ID = "id"; private const val X_ADDRESS = "address"; private const val X_KIND = "kind"; private const val X_LABEL = "label"
         private const val X_FILE_NAME = "fileName"; private const val X_PATH = "path"; private const val X_START = "start"; private const val X_TOOLHEADS = "toolheads"
-        private const val X_BED_LEVEL = "bedLevel"; private const val X_FLOW = "flowCalibrate"; private const val X_SHAPER = "shaperCalibrate"; private const val X_TIME_LAPSE = "timeLapse"
+        private const val X_BED_LEVEL = "bedLevel"; private const val X_FLOW = "flowCalibrate"; private const val X_SHAPER = "shaperCalibrate"; private const val X_TIME_LAPSE = "timeLapse"; private const val X_SHA256 = "sha256"
 
         private val newest = MutableStateFlow<SendReport?>(null)
         private val kept = LinkedHashMap<Long, SendReport>()
@@ -252,12 +252,14 @@ class SendService : Service() {
          * Asks for [file] to be sent to the U1 at [address] and, with [start], started. Returns the number its report
          * will carry. Call it only while the app is on screen: the system refuses foreground work asked for from behind.
          */
-        fun send(context: Context, address: String, label: String, fileName: String, file: File, start: Boolean, options: StartOptions): Long {
+        fun send(context: Context, address: String, label: String, fileName: String, file: File, start: Boolean, options: StartOptions, expectedSha256: String = ""): Long {
             val id = ids.incrementAndGet()
             val intent = base(context, ACTION_SEND, id, address).putExtra(X_LABEL, label).putExtra(X_FILE_NAME, fileName).putExtra(X_PATH, file.path).putExtra(X_START, start)
                 .putExtra(X_TOOLHEADS, options.toolheadMap.toIntArray())
             options.bedLevel?.let { intent.putExtra(X_BED_LEVEL, it) }; options.flowCalibrate?.let { intent.putExtra(X_FLOW, it) }
             options.shaperCalibrate?.let { intent.putExtra(X_SHAPER, it) }; options.timeLapse?.let { intent.putExtra(X_TIME_LAPSE, it) }
+            // The digest of the bytes the asker checked: the sequence refuses any other bytes (R7).
+            if (expectedSha256.isNotEmpty()) intent.putExtra(X_SHA256, expectedSha256)
             return ask(context, intent, id, " $fileName was not taken up, so nothing of it was sent to the printer.")
         }
 

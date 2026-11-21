@@ -125,7 +125,8 @@ class MainActivity : ComponentActivity() {
                         ?.filter { it.kind == PrinterKind.SNAPMAKER_U1 }?.map { it.address } ?: return@Thread
                     val jobs = JobJournal(File(app.filesDir, SendService.JOBS), androidDirectorySync).loadAll().jobs
                     for (address in printersToSettle(jobs, u1s)) SendService.settle(app, address)
-                    // A file handed to a send whose screen was left before the outcome: gone after a day.
+                    // A file handed to a send whose screen was left before the outcome: gone after a day. No send can
+                    // still be using one that old: the system ends this app's background work after six hours.
                     File(app.cacheDir, SENDING_FOLDER).listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > 24 * 3600_000L) it.delete() }
                 } catch (_: Exception) {
                     // Nothing readable, or a fault: the next start of the app, or the next send to that printer, settles it.
@@ -269,6 +270,8 @@ private fun HistoryCard(line: HistoryLine) {
  */
 /** In the app's cache: the files handed to the send service from the start screen. */
 private const val SENDING_FOLDER = "sending"
+/** How long the start screen waits to hear how a send ended. Longer than an upload, its check and the wait for the print to show. */
+private const val START_REPORT_WAIT_MS = 20 * 60_000L
 
 @Composable
 private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
@@ -283,16 +286,26 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
     var checking by remember { mutableStateOf(false) }
     val toolheads = remember { androidx.compose.runtime.mutableStateListOf<Int?>() }
     var bedLevel by rememberSaveable { mutableStateOf(true) }
-    var asking by remember { mutableStateOf(false) }
-    // Once a start has been asked for, this screen asks for no other: it shows that one's outcome.
-    var sent by remember { mutableStateOf<Pair<Long, String>?>(null) }
-    var handedOver by remember { mutableStateOf<File?>(null) }
+    // What the question shows is what is sent: the toolheads and the bed levelling are taken when it is put, and
+    // nothing changed behind it afterwards is sent in their place. Null when no question is up.
+    var asking by remember { mutableStateOf<Pair<List<Int>, Boolean>?>(null) }
+    // Once a start has been asked for, this screen asks for no other: it shows that one's outcome. These are kept
+    // when the phone is turned, so the screen does not come back to the list with a send under way.
+    var sentId by rememberSaveable { mutableStateOf(0L) }
+    var sentName by rememberSaveable { mutableStateOf("") }
+    var handedPath by rememberSaveable { mutableStateOf("") }
     var outcome by remember { mutableStateOf<SendReport?>(null) }
-    sent?.let { (id, _) -> LaunchedEffect(id) {
-        while (outcome == null) { outcome = SendService.reportFor(id); if (outcome == null) delay(400) }
+    var notKnownHere by rememberSaveable { mutableStateOf(false) }
+    val sent = if (sentId != 0L) sentId to sentName else null
+    if (sentId != 0L) LaunchedEffect(sentId) {
+        // The send service keeps its reports only while the app's process lives. A report that does not come in the
+        // time a send can take is not waited for for ever, and is never taken for a start.
+        val until = android.os.SystemClock.elapsedRealtime() + START_REPORT_WAIT_MS
+        while (outcome == null && android.os.SystemClock.elapsedRealtime() < until) { outcome = SendService.reportFor(sentId); if (outcome == null) delay(400) }
+        if (outcome == null) notKnownHere = true
         // The send has ended, whichever way: the copy it worked from is no longer needed by anything.
-        handedOver?.let { file -> withContext(Dispatchers.IO) { file.delete() } }
-    } }
+        else if (handedPath.isNotEmpty()) withContext(Dispatchers.IO) { File(handedPath).delete() }
+    }
     fun reader() = PrinterFiles(printer.address, printer.apiKey)
     // Set when the screen is left: a fetch still under way stops writing and keeps nothing.
     val left = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
@@ -326,22 +339,34 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
     // A fetch under way is told first, and deletes its own file when it stops; what was already fetched is deleted here.
     DisposableEffect(Unit) { onDispose { left.set(true); Thread { try { File(context.cacheDir, "picked").listFiles()?.forEach { it.delete() } } catch (_: Exception) { } }.start() } }
     val chosen = picked
-    BackHandler(enabled = chosen != null && sent == null) { picked = null }
+    BackHandler(enabled = chosen != null && sentId == 0L) { picked = null }
     val asked = sent
-    if (asking && chosen != null && asked == null) AlertDialog(onDismissRequest = { asking = false },
+    val question = asking
+    if (question != null && chosen != null && asked == null) AlertDialog(onDismissRequest = { asking = null },
         title = { Text("Start this print?") },
-        text = { Text("${chosen.name} on ${printer.label}. The printer heats up and moves as soon as it accepts. Make sure the bed is clear." +
-            (if (bedLevel) " The bed is levelled first." else " The bed is not levelled first."), Modifier.verticalScroll(rememberScrollState())) },
+        text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("${chosen.name} on ${printer.label}.")
+            for ((filament, toolhead) in question.first.withIndex()) if (toolhead >= 0) Text("Filament ${filament + 1} is printed by toolhead ${toolhead + 1}.")
+            Text(if (question.second) "The bed is levelled first." else "The bed is not levelled first.")
+            Text("The printer heats up and moves as soon as it accepts. Make sure the bed is clear.")
+        } },
         confirmButton = { TextButton(modifier = Modifier.testTag("start-confirm"), onClick = {
-            asking = false
+            // One press, one request: a second press finds the question gone and a request already made.
+            if (asking == null || sentId != 0L) return@TextButton
+            asking = null
             // The file goes out of this screen's folder into the one the send works from, so that leaving the screen
-            // does not delete it; the app's one send service does the rest, and is the only thing that sends.
+            // does not delete it; the app's one send service does the rest, and is the only thing that sends. Moved
+            // here and not on another thread, so that nothing can come between the press and the request: it is a
+            // rename inside the app's own cache.
             val handed = File(File(context.cacheDir, SENDING_FOLDER).apply { mkdirs() }, chosen.file.name)
             if (!chosen.file.renameTo(handed)) trouble = "The file could not be handed over on this phone. Nothing was sent."
-            else { handedOver = handed; sent = SendService.send(context, printer.address, printer.label, chosen.name.substringAfterLast('/'), handed, true,
-                com.nozzleitall.companion.jobs.StartOptions(toolheads.map { it ?: -1 }, bedLevel = bedLevel)) to chosen.name }
+            else {
+                handedPath = handed.path; sentName = chosen.name
+                sentId = SendService.send(context, printer.address, printer.label, chosen.name.substringAfterLast('/'), handed, true,
+                    com.nozzleitall.companion.jobs.StartOptions(question.first, bedLevel = question.second), expectedSha256 = chosen.sha256)
+            }
         }) { Text("Start print") } },
-        dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } })
+        dismissButton = { TextButton(onClick = { asking = null }) { Text("Cancel") } })
     Page(if (asked != null) "Starting" else if (chosen == null) "Files on ${printer.label}" else "Ready to start?", back = { if (asked == null && chosen != null) picked = null else back() }) {
         val busy = fetching
         when {
@@ -349,7 +374,10 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
             asked != null -> {
                 Text(asked.second, style = MaterialTheme.typography.titleMedium)
                 val report = outcome
-                if (report == null) {
+                if (report == null && notKnownHere) {
+                    Text("This screen did not hear how the send ended. That is not a start and not a failure: look in History, and at the printer.", style = MaterialTheme.typography.titleMedium, modifier = Modifier.testTag("start-not-known"))
+                    OutlinedButton(onClick = back) { Text("Back to ${printer.label}") }
+                } else if (report == null) {
                     LinearProgressIndicator(Modifier.fillMaxWidth().clip(CircleShape))
                     Text("Being sent to ${printer.label}, checked there, and started. Nothing is sent twice.")
                     Text("You can leave this screen. The outcome is kept in History and, if notifications are allowed, shown as one.", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -385,7 +413,7 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
                 }
                 trouble?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 // Offered only when the check above finds nothing against it. The send makes the same check again itself.
-                Button(enabled = sentence.isEmpty() && !checking, onClick = { asking = true }, modifier = Modifier.testTag("start-print")) { Text("Start this print") }
+                Button(enabled = sentence.isEmpty() && !checking, onClick = { asking = toolheads.map { it ?: -1 } to bedLevel }, modifier = Modifier.testTag("start-print")) { Text("Start this print") }
                 Text("One question is asked before anything is sent.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             busy != null -> {
