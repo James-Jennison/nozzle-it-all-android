@@ -133,8 +133,16 @@ class StartSequence internal constructor(
         val hold = locks.tryHold(link.address) ?: return null
         return hold.use {
             val changed = mutableListOf<Job>()
+            // Read once, and only if a job that is recorded as printing needs it.
+            val shown by lazy { status(link) }
             for (job in journal.loadAll().jobs.filter { samePrinter(it.printer, link.address) }) {
-                if (job.unresolved) {
+                if (job.state == JobState.PRINTING) {
+                    // A print that was started is carried to its end: when the printer shows this job's own file as
+                    // finished, cancelled or failed, the record says so. Anything else, and it stays as it is.
+                    outcomeFromStatus(job, shown)?.let { ended ->
+                        journal.update(job.id, "Outcome reported by the printer.") { if (it.state == JobState.PRINTING) it to ended else null }?.let { changed += it }
+                    }
+                } else if (job.unresolved) {
                     if (job.state == JobState.HELD) continue
                     val after = reconcile(link, job)
                     if (after.state == JobState.PRINTING) { changed += after; continue }
@@ -299,8 +307,11 @@ class StartSequence internal constructor(
 fun leftBehind(job: Job): Boolean =
     (job.unresolved && job.state != JobState.HELD) || (!job.startSent && (job.state == JobState.UPLOADING || job.state == JobState.VERIFYING))
 
-/** Of [addresses], those whose printer has a record an interrupted send left behind. Reads only. */
-fun printersToSettle(jobs: List<Job>, addresses: List<String>): List<String> = addresses.filter { address -> jobs.any { samePrinter(it.printer, address) && leftBehind(it) } }
+/** True for a record of a print that was started and whose end is not recorded yet. */
+fun awaitsItsEnd(job: Job): Boolean = job.state == JobState.PRINTING
+
+/** Of [addresses], those whose printer has a record an interrupted send left behind, or a print whose end is not recorded. Reads only. */
+fun printersToSettle(jobs: List<Job>, addresses: List<String>): List<String> = addresses.filter { address -> jobs.any { samePrinter(it.printer, address) && (leftBehind(it) || awaitsItsEnd(it)) } }
 
 /**
  * Whether the calling thread is the one that draws the screen. The app sets it once, at its start; on a computer, in

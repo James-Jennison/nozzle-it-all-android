@@ -209,8 +209,8 @@ private fun PrintersScreen(state: UiState, add: () -> Unit, open: (String) -> Un
 }
 
 /**
- * What this phone's own job records say, newest first. Read when the screen opens, off the thread that draws; nothing
- * is sent and no record is changed.
+ * What this phone's own job records say, newest first. Read when the screen opens, off the thread that draws. The
+ * screen changes no record itself; it asks the app's one owner of the records to find out how a started print ended.
  */
 @Composable
 private fun HistoryScreen(saved: List<SavedPrinter>, back: () -> Unit) {
@@ -220,9 +220,16 @@ private fun HistoryScreen(saved: List<SavedPrinter>, back: () -> Unit) {
     LaunchedEffect(saved) {
         failed = false
         try {
-            read = withContext(Dispatchers.IO) {
-                val records = JobJournal(File(context.filesDir, SendService.JOBS), androidDirectorySync).loadAll()
-                historyLines(records.jobs, saved) to historyUnreadable(records.unreadable.size)
+            suspend fun load() = withContext(Dispatchers.IO) { JobJournal(File(context.filesDir, SendService.JOBS), androidDirectorySync).loadAll() }
+            var records = load()
+            read = historyLines(records.jobs, saved) to historyUnreadable(records.unreadable.size)
+            // A print that was started and whose end is not recorded: its printer is asked how it ended, through the
+            // app's one owner of the records, and the list is read again. Asking sends nothing to the printer but questions.
+            val asked = printersToSettle(records.jobs, saved.filter { it.kind == PrinterKind.SNAPMAKER_U1 }.map { it.address }).map { SendService.settle(context, it) }
+            if (asked.isNotEmpty()) {
+                val until = android.os.SystemClock.elapsedRealtime() + 20_000
+                while (asked.any { SendService.reportFor(it) == null } && android.os.SystemClock.elapsedRealtime() < until) delay(300)
+                records = load(); read = historyLines(records.jobs, saved) to historyUnreadable(records.unreadable.size)
             }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { failed = true }
     }

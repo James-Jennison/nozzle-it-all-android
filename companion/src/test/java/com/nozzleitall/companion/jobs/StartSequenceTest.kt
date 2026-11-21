@@ -290,6 +290,38 @@ class StartSequenceTest {
         assertFalse(sequence().send(watched, request()).ok); assertEquals(JobState.HELD, onDisk().single().state)
     }
 
+    @Test fun aPrintThatWasStartedIsCarriedToTheEndThePrinterReports() {
+        // Found by the Owner's own print on 20 November 2026: it was cancelled, and the record went on saying Printing.
+        for ((word, ended) in listOf("cancelled" to JobState.CANCELLED, "complete" to JobState.COMPLETED, "error" to JobState.FAILED)) {
+            dir.listFiles()?.forEach { it.deleteRecursively() }
+            val printer = FakePrinter()
+            assertTrue(sequence().send(printer, request()).ok); assertEquals(JobState.PRINTING, onDisk().single().state)
+            val starts = printer.starts; val uploads = printer.uploads
+            // Still printing, or paused: nothing is changed.
+            assertEquals(emptyList<Job>(), sequence().settle(printer)); printer.state = "paused"; assertEquals(emptyList<Job>(), sequence().settle(printer))
+            printer.state = word
+            assertEquals(listOf(ended), sequence().settle(printer)!!.map { it.state }); assertEquals(ended, onDisk().single().state)
+            assertEquals("Outcome reported by the printer.", onDisk().single().message)
+            // Asked again, nothing more is changed; and nothing was ever sent to find out.
+            assertEquals(emptyList<Job>(), sequence().settle(printer)); assertEquals(starts, printer.starts); assertEquals(uploads, printer.uploads)
+        }
+    }
+
+    @Test fun anEndThatThePrinterDoesNotShowForThisJobsOwnFileIsNotAssumed() {
+        val printer = FakePrinter()
+        assertTrue(sequence().send(printer, request()).ok)
+        val own = printer.running
+        // Another file has ended, or is running; or the printer shows no file; or gives no state: the record stays Printing.
+        for ((state, file) in listOf("complete" to "gcodes/someone-elses.gcode", "printing" to "gcodes/someone-elses.gcode", "standby" to "", "cancelled" to "")) {
+            printer.state = state; printer.running = file
+            assertEquals("$state $file", emptyList<Job>(), sequence().settle(printer)); assertEquals(JobState.PRINTING, onDisk().single().state)
+        }
+        printer.statusOverride = "none"; assertEquals(emptyList<Job>(), sequence().settle(printer))
+        printer.statusOverride = "{'result':{}}"; assertEquals(emptyList<Job>(), sequence().settle(printer)); assertEquals(JobState.PRINTING, onDisk().single().state)
+        // A state that is not an end, on its own file.
+        printer.statusOverride = null; printer.running = own; printer.state = "weird"; assertEquals(emptyList<Job>(), sequence().settle(printer))
+    }
+
     @Test fun aSettleLaterNeverSaysAnotherPrintWasRunning() {
         // The app stopped after the Start was sent. At the next launch another file is running: by then this job could
         // have run and ended, so the later reading proves nothing and the job goes on hold, as before.

@@ -167,8 +167,9 @@ class OnlyTheOwnerSendsTest {
         val jobs = listOf(job("192.168.1.50", JobState.STARTING, true), job("192.168.1.51", JobState.PRINTING, true), job("192.168.1.52", JobState.UPLOADING, false),
             job("192.168.1.53", JobState.HELD, true), job("192.168.1.54", JobState.COMPLETED, true), job("192.168.1.55", JobState.FAILED, false))
         val all = (50..56).map { "http://192.168.1.$it" }
-        assertEquals(listOf("http://192.168.1.50", "http://192.168.1.52"), com.nozzleitall.companion.jobs.printersToSettle(jobs, all))
-        assertEquals(listOf("http://192.168.1.50:7125"), com.nozzleitall.companion.jobs.printersToSettle(jobs, listOf("http://192.168.1.50:7125", "http://192.168.1.51")))
+        // .51 has a print whose end is not recorded yet: its printer is asked how it ended.
+        assertEquals(listOf("http://192.168.1.50", "http://192.168.1.51", "http://192.168.1.52"), com.nozzleitall.companion.jobs.printersToSettle(jobs, all))
+        assertEquals(listOf("http://192.168.1.50:7125"), com.nozzleitall.companion.jobs.printersToSettle(jobs, listOf("http://192.168.1.50:7125", "http://192.168.1.54")))
         assertEquals(emptyList<String>(), com.nozzleitall.companion.jobs.printersToSettle(emptyList(), all))
     }
 

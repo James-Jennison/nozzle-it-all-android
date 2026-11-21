@@ -187,6 +187,25 @@ class OtherPrintWatch(private val job: Job) {
     val verdict: JobState get() = if (reads >= OTHER_PRINT_READS) JobState.OTHER_PRINT else JobState.HELD
 }
 
+/** How a print ended, from the printer's own word for it; null for a word that is not an end. The desktop's outcome_named. */
+fun outcomeNamed(state: String): JobState? = when (state) {
+    "complete", "completed" -> JobState.COMPLETED
+    "cancelled" -> JobState.CANCELLED
+    "error", "klippy_shutdown", "klippy_disconnect", "server_exit", "interrupted" -> JobState.FAILED
+    else -> null
+}
+
+/**
+ * How [job]'s print ended, read from the printer's state. Only when the printer shows this job's own file as complete,
+ * cancelled or failed. Another file, no file, or a state that is not an end gives nothing: the outcome is then not
+ * known, and it is not assumed. The desktop's outcome_from_status.
+ */
+fun outcomeFromStatus(job: Job, status: org.json.JSONObject?): JobState? {
+    val stats = status?.optJSONObject("print_stats") ?: return null
+    val file = stats.opt("filename") as? String ?: return null; val state = stats.opt("state") as? String ?: return null
+    return if (isJobFile(job, file)) outcomeNamed(state) else null
+}
+
 fun isJobFile(job: Job, reported: String): Boolean {
     if (reported.isEmpty() || job.remotePath.isEmpty()) return false
     return reported == job.remotePath || reported.substringAfterLast('/') == job.remotePath.substringAfterLast('/')
