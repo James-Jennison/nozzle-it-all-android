@@ -1,0 +1,57 @@
+{
+  "assessment": "partial",
+  "bytes": 0,
+  "createdAt": 1797168898589,
+  "endedAt": 1797172498589,
+  "events": [
+    {
+      "at": 1797168898589,
+      "state": "FAILED"
+    },
+    {
+      "at": 1797262975795,
+      "state": "notebook"
+    }
+  ],
+  "fedPart": -1.0,
+  "format": 1,
+  "jobId": "6b5e4745-94ff-49e4-aff3-bc67daab3270",
+  "message": "",
+  "notes": "",
+  "origin": {
+    "estimatedTime": "",
+    "filaments": [
+      {
+        "color": "#FFFFFF",
+        "grams": 10.0,
+        "name": "Generic PLA",
+        "type": "PLA",
+        "used": true
+      }
+    ],
+    "fileName": "Sophia bust",
+    "plate": 0,
+    "plateName": "",
+    "project": "",
+    "projectChanged": false,
+    "projectSavedAt": 0,
+    "reprintOf": ""
+  },
+  "photos": [
+    "photo-1797262975792-0.jpg"
+  ],
+  "printer": "127.0.0.1:7240",
+  "progress": 0.0,
+  "recoveredFromLostAck": false,
+  "remotePath": "Sophia bust-6b5e4745.gcode",
+  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "sourceSha256": "",
+  "spools": [],
+  "start": false,
+  "startSent": true,
+  "startedAt": 1797168898589,
+  "state": "FAILED",
+  "tags": [],
+  "toolheadMap": [],
+  "uploadedSha256": ""
+}

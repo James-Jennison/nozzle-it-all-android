@@ -29,6 +29,7 @@ class JobRecordTest {
      */
     private val defaults = JSONObject("""{"format":1,"uploadedSha256":"","sourceSha256":"","message":"","bytes":0,"start":false,"recoveredFromLostAck":false,
         "toolheadMap":[],"spools":[],"createdAt":0,"progress":0,"fedPart":-1,"startedAt":0,"endedAt":0,"assessment":"","events":[],
+        "notes":"","tags":[],"photos":[],
         "origin":{"fileName":"","project":"","projectSavedAt":0,"projectChanged":false,"plate":0,"plateName":"","reprintOf":"","filaments":[],"estimatedTime":""}}""")
 
     private fun withDefaults(original: JSONObject): JSONObject {
@@ -91,5 +92,32 @@ class JobRecordTest {
         assertTrue(samePrinter("192.168.1.50", "http://192.168.1.50:7125")); assertTrue(samePrinter("192.168.1.50:80", "192.168.1.50"))
         assertFalse(samePrinter("192.168.1.50:8080", "192.168.1.50")); assertFalse(samePrinter("127.0.0.1:47125", "127.0.0.1:47225"))
         assertFalse(samePrinter("192.168.1.50", "192.168.1.51")); assertFalse(samePrinter("", "")); assertTrue(samePrinter("[fd00::1]:7125", "[fd00::1]"))
+    }
+
+    @Test fun theNotebookAndTheProjectVersionAreKeptWhenARecordIsWrittenBack() {
+        val text = File(javaClass.classLoader!!.getResource("job-records/desktop-written/failed-with-notebook.json")!!.toURI()).readText()
+        val job = jobFromJson(text)!!
+        assertEquals(1, job.photos.size)
+        val withAll = job.copy(notes = "Retraction up next time", tags = listOf("stringing", "hair"), origin = job.origin.copy(version = "v-123"))
+        val back = jobFromJson(jobToJson(withAll).toString())!!
+        assertEquals("Retraction up next time", back.notes)
+        assertEquals(listOf("stringing", "hair"), back.tags)
+        assertEquals(job.photos, back.photos)
+        assertEquals("v-123", back.origin.version)
+        // A record without a version does not gain one: the desktop writes it only when there is one.
+        assertFalse(jobToJson(job.copy(origin = job.origin.copy(version = ""))).getJSONObject("origin").has("version"))
+    }
+
+    @Test fun aMalformedNotebookEntryIsDroppedNotTheRecord() {
+        val o = JSONObject(File(javaClass.classLoader!!.getResource("job-records/desktop-written/failed-with-notebook.json")!!.toURI()).readText())
+        o.put("tags", JSONArray(listOf("ok", 7, "x".repeat(MAX_TAG_CHARS + 1))))
+        o.put("photos", JSONArray(listOf("fine.jpg", "../bad.jpg", ".hidden.png", "photo.exe")))
+        o.put("notes", "é".repeat(MAX_NOTE_BYTES)) // 2 bytes each: cut at a whole character within the bound
+        val job = jobFromJson(o.toString())
+        assertNotNull(job)
+        assertEquals(listOf("ok"), job!!.tags)
+        assertEquals(listOf("fine.jpg"), job.photos)
+        assertTrue(job.notes.toByteArray(Charsets.UTF_8).size <= MAX_NOTE_BYTES)
+        assertTrue(job.notes.all { it == 'é' })
     }
 }

@@ -69,6 +69,10 @@ fun historyLines(jobs: List<Job>, saved: List<SavedPrinter>, zone: TimeZone = Ti
             for ((slot, f) in used) add("Toolhead ${slot + 1}: " + plain(listOf(f.name, f.type).filter { it.isNotBlank() }.distinct().joinToString(", ").ifBlank { "filament" }, 60) +
                 if (f.grams > 0 && f.grams.isFinite()) ", %.1f g".format(Locale.ENGLISH, f.grams) else "")
             if (!job.startSent) add("No Start was sent for this job.")
+            // The print notebook, written on the desktop. Its photos stay there; the phone says they exist.
+            if (job.tags.isNotEmpty()) add("Tags: " + plain(job.tags.joinToString(", "), 200))
+            if (job.notes.isNotBlank()) add("Notes: " + plain(job.notes.replace('\n', ' '), 600))
+            if (job.photos.isNotEmpty()) add(if (job.photos.size == 1) "1 photo, kept on the desktop" else "${job.photos.size} photos, kept on the desktop")
         }
         HistoryLine(job.id, file, printer, historyState(job), historyTone(job), at(job.createdAt), details)
     }

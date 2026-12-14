@@ -25,7 +25,10 @@ data class Filament(val used: Boolean = false, val name: String = "", val type: 
 /** Where a job came from: the project and plate that were sliced. */
 data class Origin(val fileName: String = "", val project: String = "", val projectSavedAt: Long = 0, val projectChanged: Boolean = false,
                   val plate: Int = 0, val plateName: String = "", val reprintOf: String = "", val filaments: List<Filament> = emptyList(),
-                  val estimatedTime: String = "")
+                  val estimatedTime: String = "",
+                  /** The project version the job was sent from (the desktop's ProjectVersions id); empty when none. Kept so a
+                   *  record written back still names it. */
+                  val version: String = "")
 
 data class JobEvent(val state: String, val at: Long)
 
@@ -39,7 +42,13 @@ data class Job(
     /** From the printer's own history, never from this device's clock. 0 while unknown. */
     val startedAt: Long = 0, val endedAt: Long = 0,
     /** The person's own verdict: "success", "partial", "failed", or empty while not judged. Apart from [state] (R4). */
-    val assessment: String = "", val origin: Origin = Origin(), val events: List<JobEvent> = emptyList()
+    val assessment: String = "", val origin: Origin = Origin(), val events: List<JobEvent> = emptyList(),
+    /**
+     * The print notebook (desktop Phase 9 item 7): the person's notes, tags, and the names of photos kept on the desktop
+     * (the photos themselves are not on the phone). They inform and decide nothing, so a malformed entry is dropped, not
+     * the record; the bounds are the desktop's (U1JobJournal.hpp).
+     */
+    val notes: String = "", val tags: List<String> = emptyList(), val photos: List<String> = emptyList()
 ) {
     /** True while the start may have run and nothing has settled it. Such a job holds its printer (R6). */
     val unresolved: Boolean get() = startSent && (state == JobState.STARTING || state == JobState.START_UNCONFIRMED || state == JobState.HELD)
@@ -48,6 +57,34 @@ data class Job(
 private val JOB_ID = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 private val SHA256 = Regex("[0-9a-fA-F]{64}")
 fun isJobId(s: String): Boolean = JOB_ID.matches(s)
+
+const val MAX_NOTE_BYTES = 4000
+const val MAX_TAGS = 16
+const val MAX_TAG_CHARS = 40
+const val MAX_PHOTOS = 8
+private val PHOTO_NAME = Regex("[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}")
+/** The desktop's `is_photo_name`: 1-64 of letters, digits, '-', '_' or '.', not starting with a dot, ending .jpg, .jpeg or .png. */
+fun isPhotoName(s: String): Boolean = PHOTO_NAME.matches(s) && s.lowercase().let { n -> listOf(".jpg", ".jpeg", ".png").any { n.endsWith(it) } }
+
+/** The desktop keeps at most [MAX_NOTE_BYTES] bytes of UTF-8 (cut where it reads); here no character is cut in half. */
+private fun notesOf(any: Any?): String {
+    val text = any as? String ?: return ""
+    val bytes = text.toByteArray(Charsets.UTF_8)
+    if (bytes.size <= MAX_NOTE_BYTES) return text
+    var end = MAX_NOTE_BYTES
+    while (end > 0 && (bytes[end].toInt() and 0xC0) == 0x80) end--
+    return String(bytes, 0, end, Charsets.UTF_8)
+}
+
+private fun stringsOf(any: Any?, keep: (String) -> Boolean, most: Int): List<String> {
+    val a = any as? JSONArray ?: return emptyList()
+    val out = ArrayList<String>()
+    for (i in 0 until a.length()) {
+        val s = a.opt(i) as? String ?: continue
+        if (keep(s) && out.size < most) out.add(s)
+    }
+    return out
+}
 
 /** Thrown inside [jobFromJson] for a field that is there with the wrong kind of value. */
 private class Untrusted : Exception()
@@ -73,7 +110,8 @@ private fun originOf(any: Any?): Origin {
         Filament(f.flagOr("used", false), f.textOr("name", ""), f.textOr("type", ""), f.textOr("color", ""), f.doubleOr("grams", 0.0))
     }
     return Origin(o.textOr("fileName", ""), o.textOr("project", ""), o.longOr("projectSavedAt", 0), o.flagOr("projectChanged", false),
-        o.longOr("plate", 0).toInt(), o.textOr("plateName", ""), o.textOr("reprintOf", ""), filaments, o.textOr("estimatedTime", ""))
+        o.longOr("plate", 0).toInt(), o.textOr("plateName", ""), o.textOr("reprintOf", ""), filaments, o.textOr("estimatedTime", ""),
+        o.textOr("version", ""))
 }
 
 /**
@@ -95,7 +133,10 @@ fun jobFromJson(text: String): Job? = try {
         if (o.has("origin")) originOf(o.get("origin")) else Origin(),
         if (!o.has("events")) emptyList() else (o.get("events") as? JSONArray ?: throw Untrusted()).let { a ->
             (0 until a.length()).map { i -> (a.get(i) as? JSONObject ?: throw Untrusted()).let { e -> JobEvent(e.textOr("state", ""), e.longOr("at", 0)) } }
-        })
+        },
+        notesOf(o.opt("notes")),
+        stringsOf(o.opt("tags"), { it.isNotEmpty() && it.length <= MAX_TAG_CHARS }, MAX_TAGS),
+        stringsOf(o.opt("photos"), ::isPhotoName, MAX_PHOTOS))
     if (state == null || !isJobId(job.id) || job.printer.isEmpty() || job.remotePath.isEmpty() || !SHA256.matches(job.sha256)) null else job
 } catch (e: Exception) { null }
 
@@ -109,8 +150,10 @@ fun jobToJson(job: Job): JSONObject = JSONObject()
     .put("origin", JSONObject().put("fileName", job.origin.fileName).put("project", job.origin.project).put("projectSavedAt", job.origin.projectSavedAt)
         .put("projectChanged", job.origin.projectChanged).put("plate", job.origin.plate).put("plateName", job.origin.plateName)
         .put("reprintOf", job.origin.reprintOf).put("estimatedTime", job.origin.estimatedTime)
-        .put("filaments", JSONArray(job.origin.filaments.map { JSONObject().put("used", it.used).put("name", it.name).put("type", it.type).put("color", it.color).put("grams", it.grams) })))
+        .put("filaments", JSONArray(job.origin.filaments.map { JSONObject().put("used", it.used).put("name", it.name).put("type", it.type).put("color", it.color).put("grams", it.grams) }))
+        .also { if (job.origin.version.isNotEmpty()) it.put("version", job.origin.version) }) // as the desktop: only when there is one
     .put("events", JSONArray(job.events.map { JSONObject().put("state", it.state).put("at", it.at) }))
+    .put("notes", job.notes).put("tags", JSONArray(job.tags)).put("photos", JSONArray(job.photos))
 
 /** A printer's address reduced to host and port, lower case: the scheme and any path are dropped. */
 fun printerKey(address: String): String {

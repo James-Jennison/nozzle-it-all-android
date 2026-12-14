@@ -66,4 +66,15 @@ class HistoryTest {
         val line = historyLines(listOf(other), emptyList(), utc).single()
         assertEquals("Not started: another print was running", line.state); assertTrue(line.details.first().contains("someone-elses-benchy.gcode"))
     }
+
+    @Test fun theNotebookWrittenOnTheDesktopIsShownWithItsPhotosCounted() {
+        val base = jobFromJson(File(javaClass.classLoader!!.getResource("job-records/desktop-written/failed-with-notebook.json")!!.toURI()).readText())!!
+        val job = base.copy(notes = "Retraction up\nnext time", tags = listOf("stringing", "hair"), photos = listOf("a.jpg", "b.png"))
+        val details = historyLines(listOf(job), emptyList(), utc).single().details
+        assertTrue(details.contains("Tags: stringing, hair"))
+        assertTrue(details.contains("Notes: Retraction up next time"))
+        assertTrue(details.contains("2 photos, kept on the desktop"))
+        val plainJob = base.copy(notes = "", tags = emptyList(), photos = emptyList())
+        assertTrue(historyLines(listOf(plainJob), emptyList(), utc).single().details.none { it.startsWith("Tags") || it.startsWith("Notes") || it.contains("photo") })
+    }
 }
