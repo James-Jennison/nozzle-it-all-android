@@ -72,6 +72,7 @@ fun historyLines(jobs: List<Job>, saved: List<SavedPrinter>, zone: TimeZone = Ti
             // The print notebook, written on the desktop. Its photos stay there; the phone says they exist.
             if (job.tags.isNotEmpty()) add("Tags: " + plain(job.tags.joinToString(", "), 200))
             if (job.notes.isNotBlank()) add("Notes: " + plain(job.notes.replace('\n', ' '), 600))
+            if (job.observation.isNotBlank()) add("First layer, the AI service: " + plain(job.observation.replace('\n', ' '), 600))
             if (job.photos.isNotEmpty()) add(if (job.photos.size == 1) "1 photo, kept on the desktop" else "${job.photos.size} photos, kept on the desktop")
         }
         HistoryLine(job.id, file, printer, historyState(job), historyTone(job), at(job.createdAt), details)

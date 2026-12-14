@@ -29,7 +29,7 @@ class JobRecordTest {
      */
     private val defaults = JSONObject("""{"format":1,"uploadedSha256":"","sourceSha256":"","message":"","bytes":0,"start":false,"recoveredFromLostAck":false,
         "toolheadMap":[],"spools":[],"createdAt":0,"progress":0,"fedPart":-1,"startedAt":0,"endedAt":0,"assessment":"","events":[],
-        "notes":"","tags":[],"photos":[],
+        "notes":"","tags":[],"photos":[],"observation":"",
         "origin":{"fileName":"","project":"","projectSavedAt":0,"projectChanged":false,"plate":0,"plateName":"","reprintOf":"","filaments":[],"estimatedTime":""}}""")
 
     private fun withDefaults(original: JSONObject): JSONObject {
@@ -104,6 +104,7 @@ class JobRecordTest {
         assertEquals(listOf("stringing", "hair"), back.tags)
         assertEquals(job.photos, back.photos)
         assertEquals("v-123", back.origin.version)
+        assertEquals("seen", jobFromJson(jobToJson(withAll.copy(observation = "seen")).toString())!!.observation)
         // A record without a version does not gain one: the desktop writes it only when there is one.
         assertFalse(jobToJson(job.copy(origin = job.origin.copy(version = ""))).getJSONObject("origin").has("version"))
     }

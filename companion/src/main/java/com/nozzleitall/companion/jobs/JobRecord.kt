@@ -48,7 +48,9 @@ data class Job(
      * (the photos themselves are not on the phone). They inform and decide nothing, so a malformed entry is dropped, not
      * the record; the bounds are the desktop's (U1JobJournal.hpp).
      */
-    val notes: String = "", val tags: List<String> = emptyList(), val photos: List<String> = emptyList()
+    val notes: String = "", val tags: List<String> = emptyList(), val photos: List<String> = emptyList(),
+    /** The person's AI service's observation of the first-layer photo (desktop Phase 9 item 8), apart from [notes]. */
+    val observation: String = ""
 ) {
     /** True while the start may have run and nothing has settled it. Such a job holds its printer (R6). */
     val unresolved: Boolean get() = startSent && (state == JobState.STARTING || state == JobState.START_UNCONFIRMED || state == JobState.HELD)
@@ -136,7 +138,8 @@ fun jobFromJson(text: String): Job? = try {
         },
         notesOf(o.opt("notes")),
         stringsOf(o.opt("tags"), { it.isNotEmpty() && it.length <= MAX_TAG_CHARS }, MAX_TAGS),
-        stringsOf(o.opt("photos"), ::isPhotoName, MAX_PHOTOS))
+        stringsOf(o.opt("photos"), ::isPhotoName, MAX_PHOTOS),
+        notesOf(o.opt("observation")))
     if (state == null || !isJobId(job.id) || job.printer.isEmpty() || job.remotePath.isEmpty() || !SHA256.matches(job.sha256)) null else job
 } catch (e: Exception) { null }
 
@@ -153,7 +156,7 @@ fun jobToJson(job: Job): JSONObject = JSONObject()
         .put("filaments", JSONArray(job.origin.filaments.map { JSONObject().put("used", it.used).put("name", it.name).put("type", it.type).put("color", it.color).put("grams", it.grams) }))
         .also { if (job.origin.version.isNotEmpty()) it.put("version", job.origin.version) }) // as the desktop: only when there is one
     .put("events", JSONArray(job.events.map { JSONObject().put("state", it.state).put("at", it.at) }))
-    .put("notes", job.notes).put("tags", JSONArray(job.tags)).put("photos", JSONArray(job.photos))
+    .put("notes", job.notes).put("tags", JSONArray(job.tags)).put("photos", JSONArray(job.photos)).put("observation", job.observation)
 
 /** A printer's address reduced to host and port, lower case: the scheme and any path are dropped. */
 fun printerKey(address: String): String {
