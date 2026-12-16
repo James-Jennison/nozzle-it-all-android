@@ -13,10 +13,12 @@ D=${RAZR:-ZP22235MHM}; P=com.nozzleitall.app.companion.devtest; REAL=com.nozzlei
 U1SIM=${U1SIM:-/mnt/faststorage/NIA-wxWidget/bridge/sim/u1sim.py}
 [ "$(adb -s $D shell getprop ro.product.model | tr -d '\r')" = "motorola razr 2026" ] || { echo "not the Razr"; exit 9; }
 # The test APK must be for the separate copy: refuse anything aimed at the real debug app.
-T=$(aapt2 dump packagename "$APKS/companion-debug.apk" 2>/dev/null || $(ls -d /opt/android-sdk/build-tools/*/ 2>/dev/null | tail -1)aapt2 dump packagename "$APKS/companion-debug.apk" 2>/dev/null)
+A=${AAPT2:-$(command -v aapt2 || ls -d ${ANDROID_HOME:-/opt/android-sdk}/build-tools/*/aapt2 $HOME/Android/Sdk/build-tools/*/aapt2 2>/dev/null | tail -1)}
+T=$("$A" dump packagename "$APKS/companion-debug.apk" 2>/dev/null)
 [ "$T" = "$P" ] || { echo "the APK is '$T', not the test copy $P; not installed"; exit 7; }
 sha256sum "$APKS/companion-debug.apk" "$APKS/companion-debug-androidTest.apk" | cut -c1-64
-python3 "$U1SIM" --port 7341 --files "$W/simfiles" --print-seconds 900 > sim.log 2>&1 &
+# U1SIM_WEB_ROOT makes the simulator report its configuration (heater limits, macros) as a real printer does.
+mkdir -p "$W/webroot"; U1SIM_WEB_ROOT="$W/webroot" python3 "$U1SIM" --port 7341 --files "$W/simfiles" --print-seconds 900 > sim.log 2>&1 &
 SIM=$!; trap 'kill $SIM 2>/dev/null; adb -s $D reverse --remove tcp:7341 >/dev/null 2>&1' EXIT
 sleep 2; adb -s $D reverse tcp:7341 tcp:7341 >/dev/null
 adb -s $D install -r "$APKS/companion-debug.apk" 2>&1 | tail -1; adb -s $D install -r "$APKS/companion-debug-androidTest.apk" 2>&1 | tail -1
