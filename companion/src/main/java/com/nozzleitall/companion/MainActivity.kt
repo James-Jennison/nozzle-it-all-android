@@ -44,6 +44,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -435,7 +442,7 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
             hand(chosen, false, com.nozzleitall.companion.jobs.StartOptions())
         }) { Text("Upload") } },
         dismissButton = { TextButton(onClick = { askingUpload = false }) { Text("Cancel") } })
-    Page(if (asked != null) (if (sentStart) "Starting" else "Uploading") else if (chosen == null) "Files on ${printer.label}" else if (forUpload) "Ready to upload?" else "Ready to start?",
+    Page(if (asked != null) (if (sentStart) "Starting" else if (outcome?.ok == true) "Uploaded" else "Uploading") else if (chosen == null) "Files on ${printer.label}" else if (forUpload) "Ready to upload?" else "Ready to start?",
         back = { if (asked == null && chosen != null) { picked = null; forUpload = false } else back() }) {
         val busy = fetching
         when {
@@ -451,22 +458,24 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
                     Text(if (sentStart) "Being sent to ${printer.label}, checked there, and started. Nothing is sent twice." else "Being sent to ${printer.label} and checked there. Nothing is started.")
                     Text("You can leave this screen. The outcome is kept in History and, if notifications are allowed, shown as one.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    Text(report.sentence, style = MaterialTheme.typography.titleMedium, color = if (report.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    if (!sentStart) StatusLine(report.ok, if (report.ok) "Uploaded and checked" else "Not uploaded", report.sentence)
+                    else Text(report.sentence, style = MaterialTheme.typography.titleMedium, color = if (report.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                         modifier = Modifier.testTag(if (report.ok) "start-ok" else "start-not"))
                     if (!sentStart) OutlinedButton(onClick = { sentId = 0L; outcome = null; picked = null; forUpload = false; handedPath = ""; sentName = ""; sentIn = ""; scope.launch { readList() } }, modifier = Modifier.testTag("upload-back-to-files")) { Text("Back to the files") }
                     OutlinedButton(onClick = back) { Text("Back to ${printer.label}") }
                 }
             }
             chosen != null && forUpload -> {
-                Text(chosen.name, style = MaterialTheme.typography.titleMedium)
-                Text(listOf(sizeWords(chosen.file.length()), chosen.facts.printerModel.ifBlank { "no printer named in the file" }).joinToString(" · "), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FileCard(chosen.name, listOf(sizeWords(chosen.file.length()), chosen.facts.printerModel.ifBlank { "No printer named in the file" }).joinToString(" · "))
                 // The send makes this check again itself: a file made for another printer never goes to a U1.
                 val sentence = u1BlockerSentence(com.nozzleitall.companion.jobs.u1StartBlocker(chosen.facts, status, emptyList(), false))
-                if (sentence.isEmpty()) Text("This file can go on the printer.", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium)
-                else Text(sentence, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleMedium)
-                trouble?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                Button(enabled = sentence.isEmpty(), onClick = { askingUpload = true }, modifier = Modifier.testTag("upload-file")) { Text("Upload to the printer") }
-                Text("One question is asked before anything is sent. The file is checked on the printer after it arrives.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (sentence.isEmpty()) StatusLine(true, "Ready to upload", "Made for the Snapmaker U1, or for no printer in particular.")
+                else StatusLine(false, "This file cannot be uploaded", sentence)
+                trouble?.let { StatusLine(false, "Something went wrong", it) }
+                Button(enabled = sentence.isEmpty(), onClick = { askingUpload = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("upload-file")) {
+                    androidx.compose.material3.Icon(Icons.Filled.FileUpload, null, Modifier.size(20.dp)); androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp)); Text("Upload to the printer") }
+                Text("You are asked once before anything is sent. On the printer the file is read back and compared, and nothing is started.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             chosen != null -> {
                 Text(chosen.name, style = MaterialTheme.typography.titleMedium)
@@ -527,7 +536,8 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
                 }
                 if (trouble != null || list != null) OutlinedButton(onClick = { scope.launch { readList() } }) { Text("Read the list again") }
                 // The phone's own file picker: this app reads only the one file chosen there.
-                OutlinedButton(enabled = !importing, onClick = { pickFromPhone.launch(arrayOf("*/*")) }, modifier = Modifier.testTag("upload-from-phone")) { Text(if (importing) "Reading the file" else "Upload a file from this phone") }
+                androidx.compose.material3.FilledTonalButton(enabled = !importing, onClick = { pickFromPhone.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("upload-from-phone")) {
+                    androidx.compose.material3.Icon(Icons.Filled.FileUpload, null, Modifier.size(20.dp)); androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp)); Text(if (importing) "Reading the file" else "Upload a file from this phone") }
             }
         }
     }
@@ -873,5 +883,36 @@ private fun AddPrinterScreen(saved: List<SavedPrinter>, onDone: () -> Unit, add:
             visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             supportingText = { Text("Kept encrypted on this phone.") }, modifier = Modifier.fillMaxWidth().testTag("api-key"))
         Button(onClick = { problem = add(name, address, kind, key); if (problem == null) onDone() }, modifier = Modifier.testTag("save-printer")) { Text("Add") }
+    }
+}
+
+/** A file about to be sent: its icon, name and what it is. */
+@Composable
+private fun FileCard(name: String, detail: String) {
+    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
+                androidx.compose.material3.Icon(Icons.Filled.Description, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+/** A result or a check, said with an icon and a colour as well as words. */
+@Composable
+private fun StatusLine(good: Boolean, title: String, detail: String) {
+    val tint = if (good) Color(0xFF2BB5A0) else MaterialTheme.colorScheme.error
+    Surface(shape = RoundedCornerShape(16.dp), color = tint.copy(alpha = 0.12f), modifier = Modifier.fillMaxWidth().testTag(if (good) "status-good" else "status-bad")) {
+        Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+            androidx.compose.material3.Icon(if (good) Icons.Filled.CheckCircle else Icons.Filled.Error, null, tint = tint)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
 }
