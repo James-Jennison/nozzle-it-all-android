@@ -51,6 +51,7 @@ interface PrinterService {
     fun ledStatus(led: String): LedStatus = throw ApiFailure("Light status unavailable.")
     fun timelapses(): List<TimelapseClip> = throw ApiFailure("Timelapse unavailable.")
     fun toolStatus(): ToolStatus = throw ApiFailure("Tool controls unavailable.")
+    fun motionStatus(): MotionStatus = throw ApiFailure("Movement controls unavailable.")
     fun pandaBreathStatus(): PandaBreathStatus = throw ApiFailure("Panda Breath unavailable.")
     fun aceStatus(): AceStatus = throw ApiFailure("multiACE unavailable.")
     // WO-13: read live before ever using a Centauri-Carbon/COSMOS-specific slicer profile - see

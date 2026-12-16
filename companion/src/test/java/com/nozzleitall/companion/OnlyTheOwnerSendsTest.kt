@@ -55,9 +55,16 @@ class OnlyTheOwnerSendsTest {
     @Test fun nothingReachesThePrintersOwnStartOrUploadThroughTheCarriedClients() {
         // The carried printer clients take any path as a command. These are the paths, types and G-code that start a
         // print or put a file on a printer; the companion's controls are pause, resume, stop and emergency stop only.
-        for (pattern in startsOrUploadsThroughAClient) assertEquals("$pattern in the companion's own source", emptyList<String>(), where(pattern) - link)
-        // Commands are made in three places only: pause, resume, stop and emergency stop; the temperature controls; and print speed.
-        assertEquals(listOf("java/com/nozzleitall/companion/Controls.kt", "java/com/nozzleitall/companion/HeatControls.kt", "java/com/nozzleitall/companion/SpeedControl.kt"), where("\\bPrinterCommand\\s*\\("))
+        // MoreControls.kt names the G-code that starts a print only in order to refuse it (STARTS_A_PRINT, tested in
+        // MoreControlsTest); nothing else of it may name them.
+        val more = "java/com/nozzleitall/companion/MoreControls.kt"
+        for (pattern in startsOrUploadsThroughAClient) assertEquals("$pattern in the companion's own source", emptyList<String>(), where(pattern) - link - more)
+        val moreCode = code(sources.getValue(more))
+        for (word in listOf("SDCARD_PRINT_FILE", "M23", "M24", "M32")) assertEquals("$word in $more outside the refusal list", 1, Regex("\\b$word\\b").findAll(moreCode).count())
+        for (pattern in listOf("print/start", "files/upload", "PrintRequest", "uploadAndPrint", "startPrint")) assertEquals(emptyList<String>(), where(pattern, mapOf(more to sources.getValue(more))))
+        // Commands are made in four places only: pause, resume, stop and emergency stop; the temperature controls; print
+        // speed; and the rest of the controls (move, home, macros, typed commands, bed mesh, toolhead, lights).
+        assertEquals(listOf("java/com/nozzleitall/companion/Controls.kt", "java/com/nozzleitall/companion/HeatControls.kt", more, "java/com/nozzleitall/companion/SpeedControl.kt"), where("\\bPrinterCommand\\s*\\("))
     }
 
     @Test fun onlyTheStartScreenAsksTheSendServiceToSendAndInOnePlace() {

@@ -156,6 +156,7 @@ fun CompanionApp(model: PrintersViewModel = viewModel()) {
     var adding by rememberSaveable { mutableStateOf(false) }
     var history by rememberSaveable { mutableStateOf(false) }
     var filesOf by rememberSaveable { mutableStateOf<String?>(null) }
+    var controlsOf by rememberSaveable { mutableStateOf<String?>(null) }
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
     val open = state.printers.firstOrNull { it.id == openId }
     state.notice?.let { notice ->
@@ -164,15 +165,16 @@ fun CompanionApp(model: PrintersViewModel = viewModel()) {
     when {
         history -> { BackHandler { history = false }; HistoryScreen(state.printers, back = { history = false }) }
         adding -> { BackHandler { adding = false }; AddPrinterScreen(state.printers, onDone = { adding = false }, add = model::add) }
+        open != null && controlsOf == open.id -> { BackHandler { controlsOf = null }; MoreControlsScreen(open, back = { controlsOf = null }) }
         open != null && filesOf == open.id -> { BackHandler { filesOf = null }; PrinterFilesScreen(open, back = { filesOf = null }) }
-        open != null -> { BackHandler { openId = null }; PrinterScreen(open, state.readings[open.id], state.busy[open.id], model, back = { openId = null }, remove = { model.remove(open.id); openId = null }, files = { filesOf = open.id }) }
+        open != null -> { BackHandler { openId = null }; PrinterScreen(open, state.readings[open.id], state.busy[open.id], model, back = { openId = null }, remove = { model.remove(open.id); openId = null }, files = { filesOf = open.id }, more = { controlsOf = open.id }) }
         else -> PrintersScreen(state, add = { adding = true }, open = { openId = it }, startNewList = model::startNewList, history = { history = true })
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Page(title: String, back: (() -> Unit)? = null, content: @Composable () -> Unit) {
+internal fun Page(title: String, back: (() -> Unit)? = null, content: @Composable () -> Unit) {
     Scaffold(topBar = { TopAppBar(title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         navigationIcon = { if (back != null) TextButton(onClick = back) { Text("Back") } }) }) { inner ->
         Column(Modifier.padding(inner).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { content() }
@@ -702,7 +704,7 @@ private fun HeatCard(printer: SavedPrinter, shown: net.jamesjennison.klippercomp
 }
 
 @Composable
-private fun PrinterScreen(printer: SavedPrinter, reading: Reading?, busy: Control?, model: PrintersViewModel, back: () -> Unit, remove: () -> Unit, files: () -> Unit) {
+private fun PrinterScreen(printer: SavedPrinter, reading: Reading?, busy: Control?, model: PrintersViewModel, back: () -> Unit, remove: () -> Unit, files: () -> Unit, more: () -> Unit) {
     var confirming by rememberSaveable { mutableStateOf(false) }
     var asking by rememberSaveable { mutableStateOf<Control?>(null) }
     // The reading the buttons are shown for. Resume is only sent for exactly this print.
@@ -736,6 +738,7 @@ private fun PrinterScreen(printer: SavedPrinter, reading: Reading?, busy: Contro
         if (printer.keyUnreadable) Text("This printer's saved key could not be read from the phone's key store, so it is being read without one. If the printer needs its key, remove it here and add it again.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         HeatCard(printer, shown, model)
+        OutlinedButton(onClick = more, modifier = Modifier.testTag("more-controls")) { Text("Move, lights, macros and more") }
         CameraView(printer, model)
         Text(printer.address, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         // Always there and never switched off, whatever else is on its way or whatever the printer last said (R14).

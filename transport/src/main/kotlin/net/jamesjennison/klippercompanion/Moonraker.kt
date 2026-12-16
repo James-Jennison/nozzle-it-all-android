@@ -193,6 +193,10 @@ class Moonraker(address: String, rawApiKey: String = "") : PrinterService, Conso
             ?: throw ApiFailure("Tool state unavailable.")
         return ToolControls.parse(result)
     }
+    override fun motionStatus(): MotionStatus {
+        val result = request("printer/objects/query", MotionReading.FIELDS) as? JSONObject ?: throw ApiFailure("Toolhead state unavailable.")
+        return MotionReading.parse(result)
+    }
     override fun pandaBreathStatus(): PandaBreathStatus {
         // Which heater_generic object (if any) is Panda Breath isn't known ahead of time, so the
         // catalog is read first - same two-step shape FanControls.catalog()+parse() already uses.
