@@ -1,5 +1,6 @@
 package com.nozzleitall.companion
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -174,7 +175,10 @@ internal fun MoreControlsScreen(printer: SavedPrinter, back: () -> Unit) {
                     Text("Lowest ${mm(spread.first)}, highest ${mm(spread.second)}, spread ${String.format(java.util.Locale.ROOT, "%.3f", spread.third)} mm")
                     Text("Back", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     // The printer lists its rows from the front; the back is drawn at the top, as the bed is seen from the front.
-                    for (row in rows.asReversed()) Text(row.joinToString("  ") { mm(it).padStart(6) }, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                    // One line per row, whatever the text size: a row that wraps no longer reads as a grid, so a wide one scrolls sideways.
+                    Column(Modifier.horizontalScroll(rememberScrollState()).testTag("more-mesh-grid")) {
+                        for (row in rows.asReversed()) Text(row.joinToString("  ") { mm(it).padStart(6) }, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, softWrap = false, maxLines = 1)
+                    }
                     Text("Front", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (mv.canMeasure) {
