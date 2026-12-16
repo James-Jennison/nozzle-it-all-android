@@ -6,11 +6,12 @@ itself. The phone (`jobs/Readiness.kt`) and NIA Desktop (`read_gcode_facts()` an
 
 | File | Cases | What each case holds |
 |---|---|---|
-| `u1-start.json` | 47 | the file's facts, the printer's status as Moonraker reports it, the filament-to-toolhead map, whether a start is asked, and the refusal expected (`kind` uses the desktop's names) |
-| `gcode-facts.json` | 16 | a file's text, and the model, nozzles and commands read from it |
+| `u1-start.json` | 50 | the file's facts, the printer's status as Moonraker reports it, the filament-to-toolhead map, whether a start is asked, and the refusal expected (`kind` uses the desktop's names) |
+| `gcode-facts.json` | 20 | a file's text, and the model, nozzles and commands read from it; `nozzles_plain` where it is held |
 
 `source` in each case is `desktop test` when it was taken from the desktop's own tests
-(`tests/slic3rutils/test_u1_job_journal.cpp`), `added for the phone`, or `added after review`.
+(`tests/slic3rutils/test_u1_job_journal.cpp`), `added for the phone`, `added after review`, or `added when the desktop
+took the phone's nozzle rule`.
 
 ## How they were checked against the desktop
 
@@ -18,21 +19,17 @@ On 18 November 2026 the two desktop functions were copied unchanged from the des
 into a small program, compiled on GTHost against Boost 1.84 and the desktop's own JSON library, and run on every
 case here: 63 cases, none differed. The program never sets a locale, so it ran in the plain "C" one; the phone's
 code assumes that locale for letter case, blanks and numbers. The program is kept with the reports, in
-`report/companion/readiness-check/`. The desktop's test suite does not read these files yet.
+`report/companion/readiness-check/`. Since 20 November 2026 the desktop's own test suite reads these files too
+("The readiness cases shared with the companion get the answers they name").
 
 Only the refusal (kind, detail, filament, toolhead, the two nozzles) is held to the desktop here. The sentences
 shown to the person were copied from the desktop's `U1LanPrintHost.cpp` by hand and are not checked by these files.
 
 ## Where the phone differs, on purpose
 
-Both make the phone refuse more, never less.
+Both make the phone refuse more, never less. (A nozzle line that is not plain numbers was one of them until
+16 December 2026; both now refuse to start such a file, `FileNotChecked`, detail `nozzle_diameter`.)
 
-- A nozzle line that holds anything but plain numbers (`0x1p-2`, `0.4mm`, `abc`, `nan`, an empty place, a number
-  too large or too small to hold): the desktop reads what it can, by the system's own number reader, which is
-  not one program across Linux, Windows and macOS (only Linux was run here). Left out values shift the list, so a filament can end up compared with another filament's
-  nozzle. The phone still reads the list as the desktop on Linux does (the shared cases hold that), but it does not
-  start such a file: `FileNotChecked`, detail `nozzle_diameter`. Shown by running the desktop's code: for
-  `0x1p-1070,0.4` Linux reads two nozzles where a reading that drops the first gives one.
 - The printer's answer as text: the phone reads it only when it is JSON as the standard writes it
   (`parseStandardJson`). Android's own reader takes single quotes, comments and `NaN`; the desktop's does not, and
   an answer the desktop cannot read is "no usable status".

@@ -22,9 +22,8 @@ data class GcodeFacts(
     /** False when the file ran more different commands than are kept. */
     val commandsComplete: Boolean = true,
     /**
-     * False when the file's nozzle line holds anything but plain numbers ("0.4,0.4"). The desktop reads what it can
-     * of such a line with the system's own number reader; the phone does not start a file it would have to
-     * guess at. Not a desktop fact: the phone's own.
+     * False when the file's nozzle line holds anything but plain numbers ("0.4,0.4"): what is read of it may name
+     * another extruder's nozzle, so such a file is not started. The desktop's GcodeFacts::nozzles_plain, same rule.
      */
     val nozzlesPlain: Boolean = true,
 )
@@ -186,7 +185,7 @@ fun u1StartBlocker(facts: GcodeFacts, status: JSONObject?, filamentToToolhead: L
     val state = status?.optJSONObject("print_stats")?.opt("state") as? String ?: return Blocker(BlockerKind.PrinterUnreachable)
     if (state != "standby" && state != "complete" && state != "cancelled") return Blocker(BlockerKind.PrinterNotIdle, detail = state)
 
-    // The phone's own refusal, before any nozzle is compared: a nozzle line it cannot read plainly.
+    // Before any nozzle is compared, as on the desktop: a nozzle line that is not plain numbers.
     if (!facts.nozzlesPlain && filamentToToolhead.any { it >= 0 }) return Blocker(BlockerKind.FileNotChecked, detail = "nozzle_diameter")
 
     val loaded: JSONArray? = status.optJSONObject("print_task_config")?.opt("filament_exist") as? JSONArray
@@ -200,7 +199,7 @@ fun u1StartBlocker(facts: GcodeFacts, status: JSONObject?, filamentToToolhead: L
         val fitted = (status.optJSONObject(if (toolhead == 0) "extruder" else "extruder$toolhead")?.opt("nozzle_diameter") as? Number)?.toDouble()
             ?: return Blocker(BlockerKind.NozzleUnknown, filament = filament, toolhead = toolhead)
         val sliced = facts.nozzles[filament]
-        // Written so that a value that is not a number refuses. The desktop's comparison lets one through; see the cases' README.
+        // Written so that a value that is not a number refuses, as the desktop's comparison is.
         if (!(abs(fitted - sliced) <= 0.01)) return Blocker(BlockerKind.NozzleMismatch, filament = filament, toolhead = toolhead, sliced = sliced, fitted = fitted)
     }
     return Blocker()

@@ -20,10 +20,12 @@ class ReadinessTest {
     @Test
     fun `a start is refused unless the printer shows it is ready for this file`() {
         val all = cases("u1-start.json")
-        assertEquals(47, all.size)
+        assertEquals(50, all.size)
         for (case in all) {
             val name = case.getString("name")
-            val facts = case.getJSONObject("facts").let { GcodeFacts(it.getString("printer_model"), doubles(it.getJSONArray("nozzles"))) }
+            val facts = case.getJSONObject("facts").let {
+                GcodeFacts(it.getString("printer_model"), doubles(it.getJSONArray("nozzles")), nozzlesPlain = it.optBoolean("nozzles_plain", true))
+            }
             val map = case.getJSONArray("map").let { m -> (0 until m.length()).map { m.getInt(it) } }
             val got = u1StartBlocker(facts, case.optJSONObject("status"), map, case.getBoolean("start"))
             val expect = case.getJSONObject("expect")
@@ -39,7 +41,7 @@ class ReadinessTest {
     @Test
     fun `the prepared file says what it was sliced for and which commands it runs`() {
         val all = cases("gcode-facts.json")
-        assertEquals(16, all.size)
+        assertEquals(20, all.size)
         for (case in all) {
             val name = case.getString("name")
             val got = readGcodeFacts(case.getString("text").toByteArray(Charsets.UTF_8))
@@ -48,6 +50,7 @@ class ReadinessTest {
             val commands = case.getJSONArray("commands").let { c -> (0 until c.length()).map { c.getString(it) }.toSet() }
             assertEquals(name, commands, got.commands)
             assertEquals(name, case.getBoolean("commands_complete"), got.commandsComplete)
+            if (case.has("nozzles_plain")) assertEquals(name, case.getBoolean("nozzles_plain"), got.nozzlesPlain)
         }
     }
 
@@ -122,7 +125,7 @@ class ReadinessTest {
         assertEquals(null, parseStandardJson("{\"print_stats\":{\"state\":\"standby\"},\"heater_bed\":{\"temperature\":NaN}}"))
     }
 
-    /** Stricter than the desktop, on purpose: such a line is read by each system's own number reader. */
+    /** The desktop holds the same lines (test_u1_job_journal.cpp, "A nozzle line that is not plain numbers is never started"). */
     @Test
     fun `a nozzle line that is not plain numbers is never started from the phone`() {
         val status = cases("u1-start.json").first().getJSONObject("status")
