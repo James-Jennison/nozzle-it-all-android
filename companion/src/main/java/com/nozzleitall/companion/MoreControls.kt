@@ -235,3 +235,23 @@ fun runLight(service: PrinterService, name: String, percent: Int): ControlResult
 /** A light's name as a person reads it: "cavity_led" is "Cavity light". */
 fun lightName(name: String): String =
     name.removeSuffix("_led").removeSuffix("_light").replace('_', ' ').trim().replaceFirstChar { it.uppercase() }.ifBlank { name } + " light"
+
+// ---- What is loaded in each toolhead (U1) ----
+
+/** One toolhead's filament as the printer reports it: colour (0xAARRGGBB, or null), material, and whether it is loaded. */
+data class LoadedFilament(val color: Long?, val material: String, val loaded: Boolean?)
+
+/**
+ * The U1's report of its four filaments (print_task_config), by toolhead, for the toolhead tiles. Reading only; a part
+ * the printer leaves out is null or empty, never made up.
+ */
+fun loadedFilaments(status: org.json.JSONObject?): List<LoadedFilament> {
+    val cfg = status?.optJSONObject("print_task_config") ?: return emptyList()
+    val colours = cfg.optJSONArray("filament_color_rgba"); val types = cfg.optJSONArray("filament_type"); val exist = cfg.optJSONArray("filament_exist")
+    val n = listOfNotNull(colours?.length(), types?.length(), exist?.length()).maxOrNull() ?: 0
+    return (0 until minOf(n, 32)).map { i ->
+        val rgba = colours?.optString(i, "")?.takeIf { Regex("[0-9A-Fa-f]{8}").matches(it) }
+        val argb = rgba?.let { (it.substring(6, 8) + it.substring(0, 6)).toLong(16) }
+        LoadedFilament(argb, types?.optString(i, "")?.take(16)?.filter { c -> !c.isISOControl() } ?: "", exist?.opt(i) as? Boolean)
+    }
+}

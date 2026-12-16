@@ -6,6 +6,7 @@
 
 Outputs (never edit by hand):
   app NozzleTokens.kt             -> Android
+  companion NozzleTokens.kt       -> the phone companion (same file, its own copy)
   printer-api/.../Glossary.kt     -> shared Kotlin terminology
   web/src/design/tokens.css, tokens.ts, glossary.ts  -> the Web App
   <site>/site-src/assets/tokens.css -> the public website, when the nozzle-it-all-site checkout is present
@@ -229,6 +230,7 @@ def ts_glossary() -> str:
 
 OUTPUTS = {
     "app/src/main/java/com/nozzleitall/design/NozzleTokens.kt": kotlin_tokens,
+    "companion/src/main/java/com/nozzleitall/design/NozzleTokens.kt": kotlin_tokens,
     "printer-api/src/main/kotlin/com/nozzleitall/printer/Glossary.kt": kotlin_glossary,
     "web/src/design/tokens.css": lambda: css_tokens("Web App."),
     "web/src/design/tokens.ts": ts_tokens,

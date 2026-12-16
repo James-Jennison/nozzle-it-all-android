@@ -47,6 +47,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.foundation.border
+import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Error
@@ -148,11 +158,9 @@ private val settledThisProcess = java.util.concurrent.atomic.AtomicBoolean(false
 
 private val Violet = Color(0xFF8B5CF6)
 
+/** The app's look: the family's design tokens (NiaUi.kt). */
 @Composable
-fun CompanionTheme(content: @Composable () -> Unit) {
-    val colors = if (isSystemInDarkTheme()) darkColorScheme(primary = Color(0xFFB79CFF)) else lightColorScheme(primary = Color(0xFF6D3FE0))
-    MaterialTheme(colorScheme = colors, content = content)
-}
+fun CompanionTheme(content: @Composable () -> Unit) = NiaTheme(content)
 
 @Composable
 fun CompanionApp(model: PrintersViewModel = viewModel()) {
@@ -179,14 +187,6 @@ fun CompanionApp(model: PrintersViewModel = viewModel()) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun Page(title: String, back: (() -> Unit)? = null, content: @Composable () -> Unit) {
-    Scaffold(topBar = { TopAppBar(title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        navigationIcon = { if (back != null) TextButton(onClick = back) { Text("Back") } }) }) { inner ->
-        Column(Modifier.padding(inner).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { content() }
-    }
-}
 
 @Composable
 private fun PrintersScreen(state: UiState, add: () -> Unit, open: (String) -> Unit, startNewList: () -> Unit, history: () -> Unit) {
@@ -200,18 +200,24 @@ private fun PrintersScreen(state: UiState, add: () -> Unit, open: (String) -> Un
                 Button(onClick = startNewList) { Text("Start a new list") }
             }
             state.printers.isEmpty() -> {
-                Text("No printers yet", style = MaterialTheme.typography.titleMedium)
-                Text("Add a printer on your home network to see what it is doing. This app does not slice: prepare prints in Nozzle It All Desktop.")
-                Button(onClick = add, modifier = Modifier.testTag("add-first")) { Text("Add a printer") }
+                NiaCard {
+                    Text("No printers yet", style = MaterialTheme.typography.titleMedium)
+                    Text("Add a printer on your home network to see what it is doing. This app does not slice: prepare prints in Nozzle It All Desktop.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Button(onClick = add, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("add-first")) {
+                        Icon(Icons.Filled.Add, null, Modifier.size(18.dp)); androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp)); Text("Add a printer") }
+                }
             }
             else -> {
+                SectionLabel("${state.printers.size} ${if (state.printers.size == 1) "printer" else "printers"}")
                 for (p in state.printers) Tile(p, tileOf(state.readings[p.id]), onClick = { open(p.id) })
                 // Side by side where there is room, one under the other at a large text size or on a small screen.
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = add, modifier = Modifier.testTag("add-another")) { Text("Add a printer") }
-                    OutlinedButton(onClick = history, modifier = Modifier.testTag("history")) { Text("History") }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    androidx.compose.material3.FilledTonalButton(onClick = add, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("add-another")) {
+                        Icon(Icons.Filled.Add, null, Modifier.size(18.dp)); androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp)); Text("Add a printer") }
+                    OutlinedButton(onClick = history, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("history")) {
+                        Icon(Icons.Filled.History, null, Modifier.size(18.dp)); androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp)); Text("History") }
                 }
-                WatchSwitch()
+                NiaCard { WatchSwitch() }
             }
         }
     }
@@ -249,9 +255,11 @@ private fun HistoryScreen(saved: List<SavedPrinter>, back: () -> Unit) {
             got == null -> Text("Reading the job records.")
             else -> {
                 got.second?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (got.first.isEmpty()) {
-                    Text("Nothing has been sent to a printer from this phone yet.", style = MaterialTheme.typography.titleMedium)
-                    Text("Prints sent from this phone are listed here, with how each one ended. Prints started from the desktop or at the printer are not.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (got.first.isEmpty()) NiaCard {
+                    Box(Modifier.size(44.dp).clip(RoundedCornerShape(13.dp)).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.History, null, tint = MaterialTheme.colorScheme.onPrimaryContainer) }
+                    Text("Nothing sent from this phone yet", style = MaterialTheme.typography.titleMedium)
+                    Muted("Prints sent from this phone are listed here, with how each one ended. Prints started from the desktop or at the printer are not.")
                 }
                 for (line in got.first) HistoryCard(line)
             }
@@ -262,8 +270,8 @@ private fun HistoryScreen(saved: List<SavedPrinter>, back: () -> Unit) {
 @Composable
 private fun HistoryCard(line: HistoryLine) {
     var open by rememberSaveable(line.id) { mutableStateOf(false) }
-    val shape = RoundedCornerShape(20.dp)
-    Surface(shape = shape, tonalElevation = if (line.tone == Tone.ACTIVE) 4.dp else 1.dp,
+    val shape = RoundedCornerShape(18.dp)
+    Surface(shape = shape, color = if (line.tone == Tone.ACTIVE) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer, border = androidx.compose.foundation.BorderStroke(1.dp, if (line.tone == Tone.ACTIVE) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth().clip(shape).clickable(onClickLabel = if (open) "Show less" else "Show more", onClick = { open = !open }).testTag("history:${line.id}")) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(line.file, style = MaterialTheme.typography.titleMedium, maxLines = if (open) 6 else 2, overflow = TextOverflow.Ellipsis)
@@ -458,7 +466,7 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
                     Text(if (sentStart) "Being sent to ${printer.label}, checked there, and started. Nothing is sent twice." else "Being sent to ${printer.label} and checked there. Nothing is started.")
                     Text("You can leave this screen. The outcome is kept in History and, if notifications are allowed, shown as one.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
-                    if (!sentStart) StatusLine(report.ok, if (report.ok) "Uploaded and checked" else "Not uploaded", report.sentence)
+                    if (!sentStart) NiaNote(if (report.ok) Tone2.GOOD else Tone2.BAD, if (report.ok) "Uploaded and checked" else "Not uploaded", report.sentence)
                     else Text(report.sentence, style = MaterialTheme.typography.titleMedium, color = if (report.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                         modifier = Modifier.testTag(if (report.ok) "start-ok" else "start-not"))
                     if (!sentStart) OutlinedButton(onClick = { sentId = 0L; outcome = null; picked = null; forUpload = false; handedPath = ""; sentName = ""; sentIn = ""; scope.launch { readList() } }, modifier = Modifier.testTag("upload-back-to-files")) { Text("Back to the files") }
@@ -466,16 +474,20 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
                 }
             }
             chosen != null && forUpload -> {
-                FileCard(chosen.name, listOf(sizeWords(chosen.file.length()), chosen.facts.printerModel.ifBlank { "No printer named in the file" }).joinToString(" · "))
+                FileCard(chosen.name, listOf(sizeWords(chosen.file.length()), "from this phone").joinToString(" · "))
                 // The send makes this check again itself: a file made for another printer never goes to a U1.
                 val sentence = u1BlockerSentence(com.nozzleitall.companion.jobs.u1StartBlocker(chosen.facts, status, emptyList(), false))
-                if (sentence.isEmpty()) StatusLine(true, "Ready to upload", "Made for the Snapmaker U1, or for no printer in particular.")
-                else StatusLine(false, "This file cannot be uploaded", sentence)
-                trouble?.let { StatusLine(false, "Something went wrong", it) }
-                Button(enabled = sentence.isEmpty(), onClick = { askingUpload = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("upload-file")) {
-                    androidx.compose.material3.Icon(Icons.Filled.FileUpload, null, Modifier.size(20.dp)); androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp)); Text("Upload to the printer") }
-                Text("You are asked once before anything is sent. On the printer the file is read back and compared, and nothing is started.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (sentence.isNotEmpty()) NiaNote(Tone2.BAD, "This file cannot be uploaded", sentence)
+                else NiaCard(label = "Checked on this phone") {
+                    CheckLine(if (chosen.facts.printerModel.isBlank()) "No printer named in the file" else "Sliced for the ${chosen.facts.printerModel}")
+                    val n = chosen.facts.nozzles
+                    if (n.isNotEmpty()) CheckLine("${n.size} ${if (n.size == 1) "filament" else "filaments"} · ${n.distinct().joinToString(", ") { java.math.BigDecimal.valueOf(it).stripTrailingZeros().toPlainString() }} mm ${if (n.distinct().size == 1 && n.size > 1) "nozzles" else "nozzle"}")
+                    CheckLine("Nothing is started after the upload")
+                }
+                trouble?.let { NiaNote(Tone2.BAD, "Something went wrong", it) }
+                Muted("You are asked once before anything is sent. On the printer the file is read back and compared before it counts as uploaded.")
+                Button(enabled = sentence.isEmpty(), onClick = { askingUpload = true }, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("upload-file")) {
+                    Icon(Icons.Filled.FileUpload, null, Modifier.size(20.dp)); androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp)); Text("Upload to the printer") }
             }
             chosen != null -> {
                 Text(chosen.name, style = MaterialTheme.typography.titleMedium)
@@ -523,8 +535,8 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
                         val stamp = remember { java.text.SimpleDateFormat("d MMM yyyy, HH:mm", java.util.Locale.ENGLISH) }
                         if (list.size > MAX_LISTED) Text("The printer has ${list.size} files. The newest $MAX_LISTED are shown.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         for (f in list.take(MAX_LISTED)) {
-                            val shape = RoundedCornerShape(20.dp)
-                            Surface(shape = shape, tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth().clip(shape).clickable(onClickLabel = "Get ${f.name} ready", onClick = { choose(f) })) {
+                            val shape = RoundedCornerShape(18.dp)
+                            Surface(shape = shape, color = MaterialTheme.colorScheme.surfaceContainer, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), modifier = Modifier.fillMaxWidth().clip(shape).clickable(onClickLabel = "Get ${f.name} ready", onClick = { choose(f) })) {
                                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(f.name, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
                                     Text(listOfNotNull(sizeWords(f.bytes), if (f.modifiedSeconds > 0) stamp.format(java.util.Date((f.modifiedSeconds * 1000).toLong())) else null).joinToString(" · "),
@@ -537,7 +549,7 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
                 if (trouble != null || list != null) OutlinedButton(onClick = { scope.launch { readList() } }) { Text("Read the list again") }
                 // The phone's own file picker: this app reads only the one file chosen there.
                 androidx.compose.material3.FilledTonalButton(enabled = !importing, onClick = { pickFromPhone.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("upload-from-phone")) {
-                    androidx.compose.material3.Icon(Icons.Filled.FileUpload, null, Modifier.size(20.dp)); androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp)); Text(if (importing) "Reading the file" else "Upload a file from this phone") }
+                    Icon(Icons.Filled.FileUpload, null, Modifier.size(20.dp)); androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp)); Text(if (importing) "Reading the file" else "Upload a file from this phone") }
             }
         }
     }
@@ -545,24 +557,24 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
 
 @Composable
 private fun toneColor(tone: Tone) = when (tone) {
-    Tone.PROBLEM -> MaterialTheme.colorScheme.error
-    Tone.ACTIVE -> MaterialTheme.colorScheme.primary
+    Tone.PROBLEM -> LocalNia.current.status.error
+    Tone.ACTIVE -> LocalNia.current.status.printing
     Tone.QUIET -> MaterialTheme.colorScheme.onSurfaceVariant
 }
 
 @Composable
 private fun Tile(printer: SavedPrinter, view: TileView, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(20.dp)
-    Surface(shape = shape, tonalElevation = if (view.tone == Tone.ACTIVE) 4.dp else 1.dp,
+    val shape = RoundedCornerShape(18.dp)
+    Surface(shape = shape, color = if (view.tone == Tone.ACTIVE) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer, border = androidx.compose.foundation.BorderStroke(1.dp, if (view.tone == Tone.ACTIVE) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth().clip(shape).clickable(onClickLabel = "Open ${printer.label}", onClick = onClick).testTag("printer-tile:${printer.id}")) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { TileBody(printer.label, view) }
     }
 }
 
 @Composable
-private fun TileBody(label: String, view: TileView) {
-    Text(label, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+private fun TileBody(label: String?, view: TileView, showState: Boolean = true) {
+    label?.let { Text(it, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+    if (showState) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(Modifier.size(8.dp).background(toneColor(view.tone), CircleShape))
         Text(view.state, style = MaterialTheme.typography.labelLarge, color = toneColor(view.tone))
     }
@@ -570,12 +582,12 @@ private fun TileBody(label: String, view: TileView) {
     view.percent?.let { percent ->
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.weight(1f).clip(CircleShape).semantics { contentDescription = "$percent percent printed" })
-            Text("$percent%", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            Text("$percent%", style = MaterialTheme.typography.labelLarge, fontFamily = Numeric, color = MaterialTheme.colorScheme.primary)
         }
     }
     if (view.nozzle != null || view.bed != null) Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        view.nozzle?.let { Text("Nozzle $it", style = MaterialTheme.typography.bodySmall) }
-        view.bed?.let { Text("Bed $it", style = MaterialTheme.typography.bodySmall) }
+        view.nozzle?.let { Readout("Nozzle", it) }
+        view.bed?.let { Readout("Bed", it) }
     }
 }
 
@@ -651,7 +663,7 @@ private fun CameraView(printer: SavedPrinter, model: PrintersViewModel) {
             TextButton(onClick = { full = false }, modifier = Modifier.align(Alignment.TopEnd).padding(12.dp)) { Text("Close", color = Color.White) }
         }
     }
-    Surface(shape = RoundedCornerShape(20.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+    Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainer, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), modifier = Modifier.fillMaxWidth()) {
         Column {
             when {
                 camera == null -> Text(if (noCamera != null) "Camera: $noCamera" else "Camera: asking the printer.", Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall)
@@ -748,17 +760,20 @@ private fun HeatCard(printer: SavedPrinter, shown: net.jamesjennison.klippercomp
             confirmButton = { TextButton(enabled = judged is SpeedJudgement.Allowed, onClick = { settingSpeed = false; model.speedControl(printer.id, percent ?: 100, asked) }, modifier = Modifier.testTag("speed-set")) { Text("Change this print") } },
             dismissButton = { TextButton(onClick = { settingSpeed = false }) { Text("Cancel") } })
     }
-    Surface(shape = RoundedCornerShape(20.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth().testTag("heat-card")) {
+    Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainer, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), modifier = Modifier.fillMaxWidth().testTag("heat-card")) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(if (f.inPrint && speedNow != null) "Temperatures and speed" else "Temperatures", style = MaterialTheme.typography.titleSmall)
+            SectionLabel(if (f.inPrint && speedNow != null) "Temperatures and speed" else "Temperatures")
             for ((action, name) in listOf(HeatAction.SET_NOZZLE to "Nozzle", HeatAction.SET_BED to "Bed")) {
                 val heater = f.of(action) ?: continue
                 // A printer with several toolheads: say which one this is, counting from one as its own screen does.
                 val which = if (action == HeatAction.SET_NOZZLE && heater.heater != "extruder") " ${(heater.heater.removePrefix("extruder").toIntOrNull() ?: 0) + 1}" else ""
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("$name$which: ${degrees(heater.temperature)}")
-                        Text(if ((heater.target ?: 0.0) > 0.0) "Set to ${degrees(heater.target)}" else "Off", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Muted("$name$which")
+                        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(degrees(heater.temperature), fontFamily = Numeric, fontSize = 22.sp, color = if ((heater.target ?: 0.0) > 0.0) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface)
+                            Muted(if ((heater.target ?: 0.0) > 0.0) "→ ${degrees(heater.target)}" else "off", Modifier.padding(bottom = 3.dp))
+                        }
                     }
                     OutlinedButton(onClick = { typed = heater.target?.takeIf { it > 0 }?.let { Math.round(it).toString() } ?: ""; setting = action }, enabled = !busy && f.ready,
                         modifier = Modifier.testTag("heat-${action.name}")) { Text("Change") }
@@ -768,8 +783,11 @@ private fun HeatCard(printer: SavedPrinter, shown: net.jamesjennison.klippercomp
             // Only while a print is under way, and only when the printer says what its speed is.
             if (f.inPrint && speedNow != null) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Print speed: $speedNow%")
-                    Text("Of the speed the file was made for", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Muted("Print speed")
+                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("$speedNow%", fontFamily = Numeric, fontSize = 22.sp)
+                        Muted("of the file's speed", Modifier.padding(bottom = 3.dp))
+                    }
                 }
                 OutlinedButton(onClick = { typed = speedNow.toString(); settingSpeed = true }, enabled = !busy && f.ready, modifier = Modifier.testTag("speed-change")) { Text("Change") }
             }
@@ -800,30 +818,37 @@ private fun PrinterScreen(printer: SavedPrinter, reading: Reading?, busy: Contro
             confirmButton = { TextButton(onClick = { asking = null; model.control(printer.id, control, asked) }) { Text(control.label) } },
             dismissButton = { TextButton(onClick = { asking = null }) { Text(if (control == Control.STOP) "Keep printing" else "Cancel") } })
     }
-    Page(printer.label, back) {
-        Surface(shape = RoundedCornerShape(20.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { TileBody(printer.label, tileOf(reading)) }
-        }
+    val view = tileOf(reading)
+    Page(printer.label, back, status = PageStatus(toneColor(view.tone), view.state)) {
+        NiaCard { TileBody(null, view, showState = false) }
         val offered = offeredControls(reading)
-        if (offered.any { it != Control.EMERGENCY_STOP }) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (offered.any { it != Control.EMERGENCY_STOP }) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             for (c in offered) when (c) {
-                Control.PAUSE, Control.RESUME -> Button(onClick = { model.control(printer.id, c, shown) }, enabled = busy == null, modifier = Modifier.testTag("control-${c.name}")) { Text(if (busy == c) "Sending" else c.label) }
-                Control.STOP -> OutlinedButton(onClick = { asked = shown; asking = c }, enabled = busy == null, modifier = Modifier.testTag("control-STOP")) { Text(c.label) }
+                Control.PAUSE, Control.RESUME -> Button(onClick = { model.control(printer.id, c, shown) }, enabled = busy == null, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("control-${c.name}")) { Text(if (busy == c) "Sending" else c.label) }
+                Control.STOP -> OutlinedButton(onClick = { asked = shown; asking = c }, enabled = busy == null, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error), modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("control-STOP")) { Text(c.label) }
                 Control.EMERGENCY_STOP -> {}
             }
         }
         if (printer.keyUnreadable) Text("This printer's saved key could not be read from the phone's key store, so it is being read without one. If the printer needs its key, remove it here and add it again.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-        HeatCard(printer, shown, model)
-        OutlinedButton(onClick = more, modifier = Modifier.testTag("more-controls")) { Text("Move, lights, macros and more") }
         CameraView(printer, model)
-        Text(printer.address, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        HeatCard(printer, shown, model)
+        NiaCard {
+            NavRow(Icons.Filled.Tune, "Machine", "Move and home, toolhead, lights, bed mesh, macros, console", "more-controls", more)
+            // Only where this app knows the printer's start rules: the U1.
+            if (printer.kind == PrinterKind.SNAPMAKER_U1) {
+                androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                NavRow(Icons.Filled.Folder, "Files on the printer", "Start a print, or upload one from this phone", "printer-files", files)
+            }
+        }
         // Always there and never switched off, whatever else is on its way or whatever the printer last said (R14).
-        OutlinedButton(onClick = { asked = shown; asking = Control.EMERGENCY_STOP },
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error), modifier = Modifier.testTag("control-EMERGENCY_STOP")) { Text("Emergency stop") }
-        // Only where this app knows the printer's start rules: the U1.
-        if (printer.kind == PrinterKind.SNAPMAKER_U1) OutlinedButton(onClick = files, modifier = Modifier.testTag("printer-files")) { Text("Files on the printer") }
-        OutlinedButton(onClick = { confirming = true }, modifier = Modifier.testTag("remove-printer")) { Text("Remove this printer") }
+        OutlinedButton(onClick = { asked = shown; asking = Control.EMERGENCY_STOP }, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("control-EMERGENCY_STOP")) { Text("Emergency stop") }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Muted(printer.address, Modifier.weight(1f))
+            TextButton(onClick = { confirming = true }, modifier = Modifier.testTag("remove-printer"), colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Remove") }
+        }
     }
 }
 
@@ -851,14 +876,17 @@ private fun AddPrinterScreen(saved: List<SavedPrinter>, onDone: () -> Unit, add:
         looked = true; looking = false
     }
     Page("Add a printer", back = onDone) {
-        OutlinedButton(onClick = { looking = true }, enabled = !looking, modifier = Modifier.testTag("look")) { Text(if (looking) "Looking on this network" else "Look for printers on this network") }
-        Text("Each address on this phone's Wi-Fi is asked one question that changes nothing. It takes about ten seconds.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        NiaCard(label = "Find on this network") {
+            androidx.compose.material3.FilledTonalButton(onClick = { looking = true }, enabled = !looking, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("look")) {
+                Icon(Icons.Filled.Search, null, Modifier.size(18.dp)); androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp)); Text(if (looking) "Looking on this network" else "Look for printers on this network") }
+            Muted("Each address on this phone's Wi-Fi is asked one question that changes nothing. It takes about ten seconds.")
+        }
         lookProblem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
         for (p in found) {
             val offered = HomeScan.offered(p)
             // A printer that is already on the list is said to be, by the name it was given, and is not filled in again.
             val already = saved.firstOrNull { samePrinter(it.address, p.address) }
-            Surface(shape = RoundedCornerShape(16.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth().testTag("found")
+            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), modifier = Modifier.fillMaxWidth().testTag("found")
                 .clickable(enabled = offered != null && already == null, onClickLabel = "Fill in this printer", role = Role.Button) { name = p.name; address = p.address; kind = offered!!; problem = null }) {
                 Column(Modifier.padding(12.dp)) {
                     Text(p.name, style = MaterialTheme.typography.titleSmall)
@@ -869,7 +897,8 @@ private fun AddPrinterScreen(saved: List<SavedPrinter>, onDone: () -> Unit, add:
             }
         }
         if (looked && !looking && found.isEmpty() && lookProblem == null) Text("No printer answered. A printer that is off, or on another network, is not found; its address can still be typed in below.", style = MaterialTheme.typography.bodySmall)
-        Text("Kind of printer", style = MaterialTheme.typography.labelLarge)
+        SectionLabel("Or type it in")
+        Muted("Kind of printer")
         // The choices go onto a second line when they do not fit on one, as at the largest text size on a small phone:
         // side by side in one line, the last was squeezed until its name broke in the middle of the word.
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -882,37 +911,60 @@ private fun AddPrinterScreen(saved: List<SavedPrinter>, onDone: () -> Unit, add:
         OutlinedTextField(key, { key = it }, label = { Text("API key (only if the printer asks for one)") }, singleLine = true,
             visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             supportingText = { Text("Kept encrypted on this phone.") }, modifier = Modifier.fillMaxWidth().testTag("api-key"))
-        Button(onClick = { problem = add(name, address, kind, key); if (problem == null) onDone() }, modifier = Modifier.testTag("save-printer")) { Text("Add") }
+        Button(onClick = { problem = add(name, address, kind, key); if (problem == null) onDone() }, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("save-printer")) { Text("Add printer") }
     }
 }
 
-/** A file about to be sent: its icon, name and what it is. */
+/** A file about to be sent: a G-code page, its name and what it is. */
 @Composable
 private fun FileCard(name: String, detail: String) {
-    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
-                androidx.compose.material3.Icon(Icons.Filled.Description, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+    NiaCard {
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(width = 46.dp, height = 56.dp).clip(RoundedCornerShape(topStart = 10.dp, topEnd = 18.dp, bottomStart = 10.dp, bottomEnd = 10.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest).border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(topStart = 10.dp, topEnd = 18.dp, bottomStart = 10.dp, bottomEnd = 10.dp)),
+                contentAlignment = Alignment.BottomCenter) {
+                Text("GCODE", Modifier.padding(bottom = 7.dp), fontSize = 9.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, letterSpacing = 0.6.sp, color = MaterialTheme.colorScheme.primary, maxLines = 1, softWrap = false)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Muted(detail)
             }
         }
     }
 }
 
-/** A result or a check, said with an icon and a colour as well as words. */
+/** One line of a checklist, with a teal tick. */
 @Composable
-private fun StatusLine(good: Boolean, title: String, detail: String) {
-    val tint = if (good) Color(0xFF2BB5A0) else MaterialTheme.colorScheme.error
-    Surface(shape = RoundedCornerShape(16.dp), color = tint.copy(alpha = 0.12f), modifier = Modifier.fillMaxWidth().testTag(if (good) "status-good" else "status-bad")) {
-        Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
-            androidx.compose.material3.Icon(if (good) Icons.Filled.CheckCircle else Icons.Filled.Error, null, tint = tint)
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+private fun CheckLine(text: String) {
+    val ok = LocalNia.current.status.ready
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(22.dp).clip(CircleShape).background(ok.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
+            Icon(Icons.Filled.Check, null, Modifier.size(14.dp), tint = ok) }
+        Text(text, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+
+/** A small label over a value in tabular figures: "NOZZLE" over "215 °C". */
+@Composable
+private fun Readout(label: String, value: String) {
+    Column {
+        SectionLabel(label)
+        Text(value, style = MaterialTheme.typography.titleSmall, fontFamily = Numeric)
+    }
+}
+
+/** A row that opens another page: an icon, a title, what is there, and a chevron. */
+@Composable
+private fun NavRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, detail: String, tag: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClickLabel = "Open $title", onClick = onClick).heightIn(min = 56.dp).padding(vertical = 6.dp).testTag(tag),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.size(38.dp).clip(RoundedCornerShape(11.dp)).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
+            Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer) }
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Muted(detail)
         }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

@@ -162,4 +162,11 @@ class MoreControlsTest {
         // Without its configuration, every watched command counts as changed: no moves on a printer that cannot be checked.
         assertEquals(MotionReading.WATCHED.toSet(), MotionReading.parse(JSONObject("""{"status":{"toolhead":{}}}""")).changedCommands)
     }
+
+    @Test fun theLoadedFilamentsAreTakenFromThePrintersOwnReport() {
+        val status = JSONObject("""{"print_task_config":{"filament_color_rgba":["00AEEFFF","bad","FFE600FF"],"filament_type":["PLA","PETG","PLA"],"filament_exist":[true,false,true]}}""")
+        val f = loadedFilaments(status)
+        assertEquals(3, f.size); assertEquals(0xFF00AEEFL, f[0].color); assertEquals(null, f[1].color); assertEquals("PETG", f[1].material); assertEquals(false, f[1].loaded)
+        assertTrue(loadedFilaments(null).isEmpty()); assertTrue(loadedFilaments(JSONObject("{}")).isEmpty())
+    }
 }
