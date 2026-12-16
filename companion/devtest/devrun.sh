@@ -26,6 +26,8 @@ R="$P.test/androidx.test.runner.AndroidJUnitRunner"; C=com.nozzleitall.companion
 st(){ curl -s -m 2 http://127.0.0.1:7341/sim/state | python3 -I -c 'import sys,json; d=json.load(sys.stdin); print("startRequests",d["startRequests"],"startsExecuted",d["startsExecuted"])'; }
 real_records(){ adb -s $D shell "run-as $REAL sh -c 'ls files/jobs 2>/dev/null | wc -l'" 2>/dev/null | tr -d '\r'; }
 echo "real debug app's records before: $(real_records)"
+# The test copy's own job folder is emptied: records left there (pictures, an aborted run) would make the send tests stand aside.
+adb -s $D shell "run-as $P sh -c 'rm -rf files/jobs files/send-service-test-owns-the-job-folder'"
 echo "== all on-phone tests, no phase"; timeout 600 adb -s $D shell am instrument -w -r -e sim http://127.0.0.1:7341 $R > all.out 2>&1
 awk '/STATUS: test=/{t=$2} /STATUS_CODE: /{if($2!=1)c[$2]++; if($2!=1 && $2!=0 && $2!=-4)print "NOT PASSED", t, $2} END{for(k in c)print "status", k, ":", c[k]}' all.out; grep -E '^OK|FAILURES|Tests run' all.out
 echo "== kill 1"; (timeout 200 adb -s $D shell am instrument -w -r -e sim http://127.0.0.1:7341 -e phase kill1 -e class $C#killOneTheAppIsStoppedWhileAStartIsUnanswered $R > kill1.out 2>&1 &)
