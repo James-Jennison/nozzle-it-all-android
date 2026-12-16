@@ -128,9 +128,12 @@ class StartPickTest {
 
     @Test fun onlyAGcodeFileOfAPlainNameIsTakenForUploadAndNoLongerThanTheLimit() {
         assertEquals("cube.gcode", uploadName("primary:Download/cube.gcode")); assertEquals("cube.gcode", uploadName(" cube.gcode "))
-        for (ok in listOf("cube.gcode", "Cube.GCODE", "a.gco", "a.g")) assertEquals(ok, null, uploadNameRefusal(ok))
-        for (bad in listOf("", "cube.3mf", "cube.stl", "cube.gcode.zip", "a\u0007.gcode", "x".repeat(201) + ".gcode")) assertTrue(bad, uploadNameRefusal(bad) != null)
+        for (ok in listOf("cube.gcode", "Cube.GCODE", "a.gco")) assertEquals(ok, null, uploadNameRefusal(ok))
+        for (bad in listOf("", "a.g", "cube.3mf", "cube.stl", "cube.gcode.zip", "a\u0007.gcode", "x".repeat(201) + ".gcode")) assertTrue(bad, uploadNameRefusal(bad) != null)
         val out = java.io.ByteArrayOutputStream(); copyAtMost(java.io.ByteArrayInputStream(ByteArray(10)), out, 10); assertEquals(10, out.size())
         try { copyAtMost(java.io.ByteArrayInputStream(ByteArray(11)), java.io.ByteArrayOutputStream(), 10); org.junit.Assert.fail("longer than the limit was taken") } catch (e: PhoneFileProblem) { }
+        // Nothing past the limit is written, and a stop ends the copy.
+        val cut = java.io.ByteArrayOutputStream(); try { copyAtMost(java.io.ByteArrayInputStream(ByteArray(11)), cut, 10) } catch (e: PhoneFileProblem) { }; assertEquals(0, cut.size())
+        try { copyAtMost(java.io.ByteArrayInputStream(ByteArray(5)), java.io.ByteArrayOutputStream(), 10, stopped = { true }); org.junit.Assert.fail("a stopped copy went on") } catch (e: PhoneFileProblem) { }
     }
 }

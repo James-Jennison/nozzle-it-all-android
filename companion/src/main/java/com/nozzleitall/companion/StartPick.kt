@@ -177,7 +177,7 @@ fun uploadName(display: String): String = display.substringAfterLast('/').substr
 fun uploadNameRefusal(name: String): String? = when {
     name.isEmpty() -> "The file has no name this app can read."
     name.length > 200 -> "The file's name is too long."
-    !(name.endsWith(".gcode", ignoreCase = true) || name.endsWith(".gco", ignoreCase = true) || name.endsWith(".g", ignoreCase = true)) -> "Only G-code files (.gcode) are uploaded. This app does not slice."
+    !(name.endsWith(".gcode", ignoreCase = true) || name.endsWith(".gco", ignoreCase = true)) -> "Only G-code files (.gcode) are uploaded. This app does not slice."
     name.any { it.isISOControl() } -> "The file's name has characters this app does not send."
     else -> null
 }
@@ -185,12 +185,13 @@ fun uploadNameRefusal(name: String): String? = when {
 /** A problem with a file on this phone, said as it is (not as a lost connection to the printer). */
 class PhoneFileProblem(message: String) : IOException(message)
 
-/** Copies at most [limit] bytes; a longer stream is refused, not cut short. */
-fun copyAtMost(input: java.io.InputStream, output: java.io.OutputStream, limit: Long) {
+/** Copies at most [limit] bytes; a longer stream is refused, not cut short, and nothing past the limit is written. [stopped] ends it early. */
+fun copyAtMost(input: java.io.InputStream, output: java.io.OutputStream, limit: Long, stopped: () -> Boolean = { false }) {
     val buffer = ByteArray(256 * 1024); var total = 0L
     while (true) {
+        if (stopped()) throw PhoneFileProblem("Stopped.")
         val n = input.read(buffer); if (n < 0) break
-        total += n; if (total > limit) throw PhoneFileProblem("The file is larger than this app uploads.")
-        output.write(buffer, 0, n)
+        if (total + n > limit) throw PhoneFileProblem("The file is larger than this app uploads.")
+        total += n; output.write(buffer, 0, n)
     }
 }

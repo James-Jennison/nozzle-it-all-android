@@ -304,6 +304,8 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
     // 16 December 2026 (step 3 of the order). It goes through the same one send service, with no Start.
     var forUpload by rememberSaveable { mutableStateOf(false) }
     var askingUpload by remember { mutableStateOf(false) }
+    // One file taken from the phone at a time; the button waits while one is being copied (review-cycle-ab3171c46ae1).
+    var importing by remember { mutableStateOf(false) }
     var sentStart by rememberSaveable { mutableStateOf(true) }
     // Once a start has been asked for, this screen asks for no other: it shows that one's outcome. These are kept
     // when the phone is turned, so the screen does not come back to the list with a send under way.
@@ -358,19 +360,22 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
     }
     /** A file chosen in the phone's own file picker is copied into this screen's folder and read, as a fetched one is. */
     fun takeFromPhone(uri: android.net.Uri) {
-        if (fetching != null) return
-        trouble = null
+        if (fetching != null || importing) return
+        trouble = null; importing = true
         scope.launch {
             try {
                 val got = withContext(Dispatchers.IO) {
-                    val name = uploadName(context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                        if (c.moveToFirst()) c.getString(0) else null } ?: "")
+                    var size = -1L
+                    val name = uploadName(context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) { if (!c.isNull(1)) size = c.getLong(1); c.getString(0) } else null } ?: "")
                     uploadNameRefusal(name)?.let { throw PhoneFileProblem(it) }
+                    // Refused before any of it is read when the phone says how large it is; the copy below holds the limit either way.
+                    if (size > UPLOAD_MAX_BYTES) throw PhoneFileProblem("The file is larger than this app uploads.")
                     val folder = File(context.cacheDir, "picked").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
                     val into = File(folder, java.util.UUID.randomUUID().toString() + ".gcode")
                     try {
                         val input = context.contentResolver.openInputStream(uri) ?: throw PhoneFileProblem("The file could not be opened on this phone.")
-                        input.use { i -> into.outputStream().use { o -> copyAtMost(i, o, UPLOAD_MAX_BYTES) } }
+                        input.use { i -> into.outputStream().use { o -> copyAtMost(i, o, UPLOAD_MAX_BYTES, stopped = left::get) } }
                         if (into.length() == 0L) throw PhoneFileProblem("The file is empty.")
                         val read = readPicked(into, name) to reader().status()
                         if (left.get()) throw java.io.IOException("Stopped.")
@@ -382,6 +387,7 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
             catch (e: java.io.FileNotFoundException) { trouble = "The file could not be opened on this phone." }
             catch (e: SecurityException) { trouble = "This phone did not let the app read that file." }
             catch (e: Exception) { trouble = plainError(e) }
+            finally { importing = false }
         }
     }
     val pickFromPhone = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) takeFromPhone(uri) }
@@ -447,7 +453,7 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
                 } else {
                     Text(report.sentence, style = MaterialTheme.typography.titleMedium, color = if (report.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                         modifier = Modifier.testTag(if (report.ok) "start-ok" else "start-not"))
-                    if (!sentStart) OutlinedButton(onClick = { sentId = 0L; outcome = null; picked = null; forUpload = false; scope.launch { readList() } }, modifier = Modifier.testTag("upload-back-to-files")) { Text("Back to the files") }
+                    if (!sentStart) OutlinedButton(onClick = { sentId = 0L; outcome = null; picked = null; forUpload = false; handedPath = ""; sentName = ""; sentIn = ""; scope.launch { readList() } }, modifier = Modifier.testTag("upload-back-to-files")) { Text("Back to the files") }
                     OutlinedButton(onClick = back) { Text("Back to ${printer.label}") }
                 }
             }
@@ -521,7 +527,7 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
                 }
                 if (trouble != null || list != null) OutlinedButton(onClick = { scope.launch { readList() } }) { Text("Read the list again") }
                 // The phone's own file picker: this app reads only the one file chosen there.
-                OutlinedButton(onClick = { pickFromPhone.launch(arrayOf("*/*")) }, modifier = Modifier.testTag("upload-from-phone")) { Text("Upload a file from this phone") }
+                OutlinedButton(enabled = !importing, onClick = { pickFromPhone.launch(arrayOf("*/*")) }, modifier = Modifier.testTag("upload-from-phone")) { Text(if (importing) "Reading the file" else "Upload a file from this phone") }
             }
         }
     }
