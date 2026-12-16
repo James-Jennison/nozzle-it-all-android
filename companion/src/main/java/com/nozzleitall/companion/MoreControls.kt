@@ -73,6 +73,11 @@ val JOG_STEPS = listOf("0.1", "1", "10")
 const val JOG_FEED_XY = 3000
 const val JOG_FEED_Z = 600
 
+/**
+ * Homing sends G28 whether or not the printer has replaced it with a macro: a printer that has (often for sensorless
+ * homing, or to home in its own order) defines what homing is on that machine, and Home here is meant to do what the
+ * printer's own Home does. Moves are different: they are refused on a printer that replaced a move command.
+ */
 fun judgeHome(m: MotionStatus): Judged = idleJudgement(m.ready, m.printState, "Homing is done") ?: Judged.Allowed
 
 fun judgeMove(m: MotionStatus, axis: String, step: String, down: Boolean): Judged {
@@ -191,6 +196,9 @@ fun toolNumber(tool: String): Int = ToolControls.toolIndex(tool) + 1
 
 fun judgeTool(status: ToolStatus, tool: String): Judged {
     idleJudgement(status.ready, status.printState, "The toolhead is changed")?.let { return it }
+    // The carried tool rule (ToolControls) is stricter than IDLE_STATES: it does not change toolheads on a printer that
+    // reports an error. Judged here with the same states, so that what is offered is what can be sent.
+    if (status.printState !in ToolControls.idleStates) return Judged.No("The printer reports an error. Clear it on the printer first.")
     if (tool !in status.tools || !ToolControls.validTool(tool)) return Judged.No("The printer does not report that toolhead.")
     if (tool == status.activeTool) return Judged.No("Toolhead ${toolNumber(tool)} is already in use.")
     return Judged.Allowed

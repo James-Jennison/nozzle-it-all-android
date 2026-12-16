@@ -89,6 +89,9 @@ class MoreControlsTest {
         assertEquals("SAVE_GCODE_STATE NAME=NIA_JOG\nG91\nG1 Z10 F600\nRESTORE_GCODE_STATE NAME=NIA_JOG", moveScript("z", "10", false))
         val f = Fake(); assertTrue(runMove(f, "y", "1", false) is ControlResult.Done); assertEquals(listOf(moveScript("y", "1", false)), f.sent)
         val h = Fake(); assertTrue(runHome(h) is ControlResult.Done); assertEquals(listOf("G28"), h.sent)
+        // A printer that replaced G28 with its own macro is homed its own way (review-cycle-48b7aa5a0a02, decided, not missed).
+        assertEquals(Judged.Allowed, judgeHome(motion(changed = setOf("G28"))))
+        val own = Fake(changed = setOf("G28")); assertTrue(runHome(own) is ControlResult.Done); assertEquals(listOf("G28"), own.sent)
         val lost = Fake(lose = true); val r = runHome(lost); assertTrue(r is ControlResult.Unknown && r.sentence.contains("may still be at it")); assertEquals(1, lost.sent.size)
         val refused = Fake(refuse = true); assertTrue(runMove(refused, "x", "1", false) is ControlResult.ErrorAnswer); assertEquals(1, refused.sent.size)
         val gone = Fake(down = true); assertTrue(runMove(gone, "x", "1", false) is ControlResult.NotSent); assertTrue(gone.sent.isEmpty())
@@ -131,6 +134,12 @@ class MoreControlsTest {
         val same = Fake(); assertTrue(runTool(same, "extruder") is ControlResult.NotSent); assertTrue(same.sent.isEmpty())
         val unknown = Fake(); assertTrue(runTool(unknown, "extruder7") is ControlResult.NotSent); assertTrue(unknown.sent.isEmpty())
         for (s in busyStates + "error") { val p = Fake(state = s); assertTrue(s, runTool(p, "extruder1") is ControlResult.NotSent); assertTrue(p.sent.isEmpty()) }
+        // What is offered is what can be sent: the judgement and the carried rule agree on every state.
+        for (s in busyStates + idleStates + listOf("unknown", "")) {
+            val status = ToolStatus(listOf("extruder", "extruder1"), "extruder", true, s)
+            val sendable = try { net.jamesjennison.klippercompanion.ToolControls.prepare(net.jamesjennison.klippercompanion.ToolRequest("extruder1"), status); true } catch (e: IllegalArgumentException) { false }
+            assertEquals(s, sendable, judgeTool(status, "extruder1") is Judged.Allowed)
+        }
         assertEquals(1, toolNumber("extruder")); assertEquals(4, toolNumber("extruder3"))
     }
 

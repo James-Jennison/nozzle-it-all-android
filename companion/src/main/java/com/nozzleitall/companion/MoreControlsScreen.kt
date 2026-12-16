@@ -202,7 +202,7 @@ internal fun MoreControlsScreen(printer: SavedPrinter, back: () -> Unit) {
                 val shown = all.filter { it.contains(filter.trim(), ignoreCase = true) }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (name in shown.take(12)) OutlinedButton(enabled = !busy && idle, modifier = Modifier.testTag("more-macro-$name"), onClick = {
-                        ask = Ask("Run $name?", "This runs $name, the printer's own macro, on ${printer.label}. What it does is written in the printer's configuration: it can heat, move or change settings.", "Run") { runMacro(it, name) } }) { Text(name) }
+                        ask = Ask("Run $name?", "This runs $name, the printer's own macro, on ${printer.label}. What it does is written in the printer's configuration: it can heat, move or change settings, and it can even start a print, which then gets none of this app's start checks.", "Run") { runMacro(it, name) } }) { Text(name) }
                 }
                 if (shown.size > 12) Text("${shown.size - 12} more. Type to narrow the list.", style = MaterialTheme.typography.bodySmall)
                 if (shown.isEmpty()) Text("None match.", style = MaterialTheme.typography.bodySmall)
@@ -225,7 +225,7 @@ internal fun MoreControlsScreen(printer: SavedPrinter, back: () -> Unit) {
                 if (!idle) Text("Reading works at any time. A typed command is sent only when no print is running or paused.", style = MaterialTheme.typography.bodySmall)
                 OutlinedButton(enabled = !busy && idle && typed.isNotBlank() && problem == null, modifier = Modifier.testTag("more-console-send"), onClick = {
                     val text = typed.trim()
-                    ask = Ask("Send this command?", "\"$text\" is sent to ${printer.label} as typed. The printer does what it says.", "Send") { runTyped(it, text) } }) { Text("Send") }
+                    ask = Ask("Send this command?", "\"$text\" is sent to ${printer.label} as typed. The printer does what it says. A command that starts a print this way gets none of this app's start checks: start prints from Files on the printer.", "Send") { runTyped(it, text) } }) { Text("Send") }
             }
         }
     }
