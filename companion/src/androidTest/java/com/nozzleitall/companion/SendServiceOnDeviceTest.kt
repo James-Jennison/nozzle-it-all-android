@@ -84,6 +84,18 @@ class SendServiceOnDeviceTest {
         } finally { giveTheJobFolderBack(); post("/sim/reset") }
     }
 
+    @Test fun anUploadFromThisPhoneIsCheckedOnThePrinterAndNothingIsStarted() {
+        assumeTrue(phase.isEmpty()); post("/sim/reset"); claimTheJobFolder()
+        try {
+            onScreen()
+            val report = reportOf(SendService.send(context, sim, "the simulator", "cube.gcode", gcode("sst-upload.gcode"), false, StartOptions()), 90)
+            assertTrue(report.sentence, report.ok); assertTrue(report.sentence, report.sentence.contains("No print was started"))
+            val job = journal().loadAll().jobs.single()
+            assertEquals(JobState.UPLOADED, job.state); assertEquals(job.sha256, job.uploadedSha256); assertFalse(job.startSent)
+            assertEquals(1, state().getJSONArray("uploads").length()); assertEquals(0, state().getInt("startRequests"))
+        } finally { giveTheJobFolderBack(); post("/sim/reset") }
+    }
+
     @Test fun aFileOutsideTheAppIsNotSent() {
         assumeTrue(phase.isEmpty()); post("/sim/reset"); claimTheJobFolder()
         try {

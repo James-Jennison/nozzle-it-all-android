@@ -125,4 +125,12 @@ class StartPickTest {
     @Test fun sizesAreSaidPlainly() {
         assertEquals("900 bytes", sizeWords(900)); assertEquals("2 KB", sizeWords(2048)); assertEquals("1.5 MB", sizeWords(1024 * 1024 * 3 / 2)); assertEquals("2.0 GB", sizeWords(2L * 1024 * 1024 * 1024))
     }
+
+    @Test fun onlyAGcodeFileOfAPlainNameIsTakenForUploadAndNoLongerThanTheLimit() {
+        assertEquals("cube.gcode", uploadName("primary:Download/cube.gcode")); assertEquals("cube.gcode", uploadName(" cube.gcode "))
+        for (ok in listOf("cube.gcode", "Cube.GCODE", "a.gco", "a.g")) assertEquals(ok, null, uploadNameRefusal(ok))
+        for (bad in listOf("", "cube.3mf", "cube.stl", "cube.gcode.zip", "a\u0007.gcode", "x".repeat(201) + ".gcode")) assertTrue(bad, uploadNameRefusal(bad) != null)
+        val out = java.io.ByteArrayOutputStream(); copyAtMost(java.io.ByteArrayInputStream(ByteArray(10)), out, 10); assertEquals(10, out.size())
+        try { copyAtMost(java.io.ByteArrayInputStream(ByteArray(11)), java.io.ByteArrayOutputStream(), 10); org.junit.Assert.fail("longer than the limit was taken") } catch (e: PhoneFileProblem) { }
+    }
 }

@@ -166,3 +166,31 @@ class PrinterFiles(address: String, private val apiKey: String = "", private val
 
 /** The check the send itself makes, made early so the person sees a refusal before pressing anything. Reads only. */
 fun earlyBlocker(picked: PickedFile, status: JSONObject?, toolheads: List<Int>): Blocker = u1StartBlocker(picked.facts, status, toolheads, true)
+
+/** The largest file taken from the phone for upload: larger than any print file seen so far (the biggest about 300 MB). */
+const val UPLOAD_MAX_BYTES = 2L * 1024 * 1024 * 1024
+
+/** The picker's name for a file, without any folder part a document provider might give. */
+fun uploadName(display: String): String = display.substringAfterLast('/').substringAfterLast('\\').trim()
+
+/** Why a file of this name is not taken for upload, or null. Only G-code goes on the printer. */
+fun uploadNameRefusal(name: String): String? = when {
+    name.isEmpty() -> "The file has no name this app can read."
+    name.length > 200 -> "The file's name is too long."
+    !(name.endsWith(".gcode", ignoreCase = true) || name.endsWith(".gco", ignoreCase = true) || name.endsWith(".g", ignoreCase = true)) -> "Only G-code files (.gcode) are uploaded. This app does not slice."
+    name.any { it.isISOControl() } -> "The file's name has characters this app does not send."
+    else -> null
+}
+
+/** A problem with a file on this phone, said as it is (not as a lost connection to the printer). */
+class PhoneFileProblem(message: String) : IOException(message)
+
+/** Copies at most [limit] bytes; a longer stream is refused, not cut short. */
+fun copyAtMost(input: java.io.InputStream, output: java.io.OutputStream, limit: Long) {
+    val buffer = ByteArray(256 * 1024); var total = 0L
+    while (true) {
+        val n = input.read(buffer); if (n < 0) break
+        total += n; if (total > limit) throw PhoneFileProblem("The file is larger than this app uploads.")
+        output.write(buffer, 0, n)
+    }
+}

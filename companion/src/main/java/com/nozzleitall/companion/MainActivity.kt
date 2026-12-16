@@ -300,6 +300,11 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
     // What the question shows is what is sent: the toolheads and the bed levelling are taken when it is put, and
     // nothing changed behind it afterwards is sent in their place. Null when no question is up.
     var asking by remember { mutableStateOf<Pair<List<Int>, Boolean>?>(null) }
+    // A file taken from this phone's own storage to be put on the printer, and nothing started: the upload of
+    // 16 December 2026 (step 3 of the order). It goes through the same one send service, with no Start.
+    var forUpload by rememberSaveable { mutableStateOf(false) }
+    var askingUpload by remember { mutableStateOf(false) }
+    var sentStart by rememberSaveable { mutableStateOf(true) }
     // Once a start has been asked for, this screen asks for no other: it shows that one's outcome. These are kept
     // when the phone is turned, so the screen does not come back to the list with a send under way.
     var sentId by rememberSaveable { mutableStateOf(0L) }
@@ -351,11 +356,53 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
             } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { trouble = plainError(e) } finally { fetching = null }
         }
     }
+    /** A file chosen in the phone's own file picker is copied into this screen's folder and read, as a fetched one is. */
+    fun takeFromPhone(uri: android.net.Uri) {
+        if (fetching != null) return
+        trouble = null
+        scope.launch {
+            try {
+                val got = withContext(Dispatchers.IO) {
+                    val name = uploadName(context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0) else null } ?: "")
+                    uploadNameRefusal(name)?.let { throw PhoneFileProblem(it) }
+                    val folder = File(context.cacheDir, "picked").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
+                    val into = File(folder, java.util.UUID.randomUUID().toString() + ".gcode")
+                    try {
+                        val input = context.contentResolver.openInputStream(uri) ?: throw PhoneFileProblem("The file could not be opened on this phone.")
+                        input.use { i -> into.outputStream().use { o -> copyAtMost(i, o, UPLOAD_MAX_BYTES) } }
+                        if (into.length() == 0L) throw PhoneFileProblem("The file is empty.")
+                        val read = readPicked(into, name) to reader().status()
+                        if (left.get()) throw java.io.IOException("Stopped.")
+                        read
+                    } catch (e: Exception) { into.delete(); throw e }
+                }
+                toolheads.clear(); status = got.second; picked = got.first; forUpload = true
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: PhoneFileProblem) { trouble = e.message }
+            catch (e: java.io.FileNotFoundException) { trouble = "The file could not be opened on this phone." }
+            catch (e: SecurityException) { trouble = "This phone did not let the app read that file." }
+            catch (e: Exception) { trouble = plainError(e) }
+        }
+    }
+    val pickFromPhone = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) takeFromPhone(uri) }
     // The fetched copy is this screen's own: it goes when the screen is left, so no file is kept that nothing will use.
     // A fetch under way is told first, and deletes its own file when it stops; what was already fetched is deleted here.
     DisposableEffect(Unit) { onDispose { left.set(true); Thread { try { File(context.cacheDir, "picked").listFiles()?.forEach { it.delete() } } catch (_: Exception) { } }.start() } }
     val chosen = picked
-    BackHandler(enabled = chosen != null && sentId == 0L) { picked = null }
+    BackHandler(enabled = chosen != null && sentId == 0L) { picked = null; forUpload = false }
+    /**
+     * The one place this screen asks the send service for anything: a start, or with [start] false an upload checked on
+     * the printer and nothing started. The file goes out of this screen's folder into the one the send works from, so
+     * that leaving the screen does not delete it; the app's one send service does the rest, and is the only thing that
+     * sends. Moved here and not on another thread, so that nothing can come between the press and the request: it is a
+     * rename inside the app's own cache.
+     */
+    fun hand(file: PickedFile, start: Boolean, options: com.nozzleitall.companion.jobs.StartOptions) {
+        val handed = File(File(context.cacheDir, SENDING_FOLDER).apply { mkdirs() }, file.file.name)
+        if (!file.file.renameTo(handed)) { trouble = "The file could not be handed over on this phone. Nothing was sent."; return }
+        handedPath = handed.path; sentName = file.name; sentIn = THIS_PROCESS; sentStart = start
+        sentId = SendService.send(context, printer.address, printer.label, file.name.substringAfterLast('/'), handed, start, options, expectedSha256 = file.sha256)
+    }
     val asked = sent
     val question = asking
     if (question != null && chosen != null && asked == null) AlertDialog(onDismissRequest = { asking = null },
@@ -370,20 +417,20 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
             // One press, one request: a second press finds the question gone and a request already made.
             if (asking == null || sentId != 0L) return@TextButton
             asking = null
-            // The file goes out of this screen's folder into the one the send works from, so that leaving the screen
-            // does not delete it; the app's one send service does the rest, and is the only thing that sends. Moved
-            // here and not on another thread, so that nothing can come between the press and the request: it is a
-            // rename inside the app's own cache.
-            val handed = File(File(context.cacheDir, SENDING_FOLDER).apply { mkdirs() }, chosen.file.name)
-            if (!chosen.file.renameTo(handed)) trouble = "The file could not be handed over on this phone. Nothing was sent."
-            else {
-                handedPath = handed.path; sentName = chosen.name; sentIn = THIS_PROCESS
-                sentId = SendService.send(context, printer.address, printer.label, chosen.name.substringAfterLast('/'), handed, true,
-                    com.nozzleitall.companion.jobs.StartOptions(question.first, bedLevel = question.second), expectedSha256 = chosen.sha256)
-            }
+            hand(chosen, true, com.nozzleitall.companion.jobs.StartOptions(question.first, bedLevel = question.second))
         }) { Text("Start print") } },
         dismissButton = { TextButton(onClick = { asking = null }) { Text("Cancel") } })
-    Page(if (asked != null) "Starting" else if (chosen == null) "Files on ${printer.label}" else "Ready to start?", back = { if (asked == null && chosen != null) picked = null else back() }) {
+    if (askingUpload && chosen != null && forUpload && asked == null) AlertDialog(onDismissRequest = { askingUpload = false },
+        title = { Text("Upload this file?") },
+        text = { Text("${chosen.name} goes to ${printer.label} and is checked there. Nothing is started: start it afterwards from this list.", Modifier.verticalScroll(rememberScrollState())) },
+        confirmButton = { TextButton(modifier = Modifier.testTag("upload-confirm"), onClick = {
+            if (!askingUpload || sentId != 0L) return@TextButton
+            askingUpload = false
+            hand(chosen, false, com.nozzleitall.companion.jobs.StartOptions())
+        }) { Text("Upload") } },
+        dismissButton = { TextButton(onClick = { askingUpload = false }) { Text("Cancel") } })
+    Page(if (asked != null) (if (sentStart) "Starting" else "Uploading") else if (chosen == null) "Files on ${printer.label}" else if (forUpload) "Ready to upload?" else "Ready to start?",
+        back = { if (asked == null && chosen != null) { picked = null; forUpload = false } else back() }) {
         val busy = fetching
         when {
             refused != null -> Text(refused)
@@ -395,13 +442,25 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
                     OutlinedButton(onClick = back) { Text("Back to ${printer.label}") }
                 } else if (report == null) {
                     LinearProgressIndicator(Modifier.fillMaxWidth().clip(CircleShape))
-                    Text("Being sent to ${printer.label}, checked there, and started. Nothing is sent twice.")
+                    Text(if (sentStart) "Being sent to ${printer.label}, checked there, and started. Nothing is sent twice." else "Being sent to ${printer.label} and checked there. Nothing is started.")
                     Text("You can leave this screen. The outcome is kept in History and, if notifications are allowed, shown as one.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else {
                     Text(report.sentence, style = MaterialTheme.typography.titleMedium, color = if (report.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                         modifier = Modifier.testTag(if (report.ok) "start-ok" else "start-not"))
+                    if (!sentStart) OutlinedButton(onClick = { sentId = 0L; outcome = null; picked = null; forUpload = false; scope.launch { readList() } }, modifier = Modifier.testTag("upload-back-to-files")) { Text("Back to the files") }
                     OutlinedButton(onClick = back) { Text("Back to ${printer.label}") }
                 }
+            }
+            chosen != null && forUpload -> {
+                Text(chosen.name, style = MaterialTheme.typography.titleMedium)
+                Text(listOf(sizeWords(chosen.file.length()), chosen.facts.printerModel.ifBlank { "no printer named in the file" }).joinToString(" · "), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                // The send makes this check again itself: a file made for another printer never goes to a U1.
+                val sentence = u1BlockerSentence(com.nozzleitall.companion.jobs.u1StartBlocker(chosen.facts, status, emptyList(), false))
+                if (sentence.isEmpty()) Text("This file can go on the printer.", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium)
+                else Text(sentence, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleMedium)
+                trouble?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                Button(enabled = sentence.isEmpty(), onClick = { askingUpload = true }, modifier = Modifier.testTag("upload-file")) { Text("Upload to the printer") }
+                Text("One question is asked before anything is sent. The file is checked on the printer after it arrives.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             chosen != null -> {
                 Text(chosen.name, style = MaterialTheme.typography.titleMedium)
@@ -461,6 +520,8 @@ private fun PrinterFilesScreen(printer: SavedPrinter, back: () -> Unit) {
                     }
                 }
                 if (trouble != null || list != null) OutlinedButton(onClick = { scope.launch { readList() } }) { Text("Read the list again") }
+                // The phone's own file picker: this app reads only the one file chosen there.
+                OutlinedButton(onClick = { pickFromPhone.launch(arrayOf("*/*")) }, modifier = Modifier.testTag("upload-from-phone")) { Text("Upload a file from this phone") }
             }
         }
     }
