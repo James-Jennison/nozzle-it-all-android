@@ -13,7 +13,7 @@
       addresses (Moonraker.parseAddress); anything else must be https://. The platform flag below cannot be narrowed to
       those ranges (a network security configuration lists names, not address ranges), so the limit is kept by the clients,
       which are the only code in the app that opens a connection. Saved printers hold credentials, so no backup. -->
- <application android:name=".CompanionApplication" android:label="@string/app_name" android:icon="@drawable/ic_launcher" android:theme="@style/Theme.Companion"
+ <application android:name=".CompanionApplication" android:label="${appLabel}" android:icon="@drawable/ic_launcher" android:theme="@style/Theme.Companion"
   android:allowBackup="false" android:usesCleartextTraffic="true" android:supportsRtl="true">
   <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
    <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>

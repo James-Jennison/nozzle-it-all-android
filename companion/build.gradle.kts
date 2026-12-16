@@ -15,7 +15,12 @@ android {
   testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
  }
  buildTypes {
-  debug { applicationIdSuffix = ".companion.debug"; versionNameSuffix = "-debug" }
+  // -PcompanionIdSuffix=.companion.devtest builds the debug app under another ID, with its own data, for the on-phone
+  // tests: a phone whose debug app holds real job records keeps them, and the tests still find an empty job folder.
+  // -PcompanionAppLabel names that copy on the phone's launcher.
+  debug { applicationIdSuffix = providers.gradleProperty("companionIdSuffix").orNull ?: ".companion.debug"; versionNameSuffix = "-debug"
+   manifestPlaceholders["appLabel"] = providers.gradleProperty("companionAppLabel").orNull ?: "@string/app_name" }
+  release { manifestPlaceholders["appLabel"] = "@string/app_name" }
  }
  buildFeatures { compose = true }
  compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
