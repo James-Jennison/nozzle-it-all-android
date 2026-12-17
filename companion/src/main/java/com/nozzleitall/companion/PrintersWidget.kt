@@ -26,6 +26,13 @@ import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
 import androidx.glance.layout.Column
 import androidx.glance.layout.Spacer
+import androidx.glance.layout.Row
+import androidx.glance.layout.width
+import androidx.glance.text.FontFamily
+import androidx.compose.ui.unit.sp
+import androidx.glance.unit.ColorProvider as GlanceColor
+import com.nozzleitall.design.NozzlePalette
+import com.nozzleitall.design.NozzleTokens
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
@@ -65,16 +72,23 @@ data class WidgetReading(val rows: List<WidgetRow>, val atMillis: Long)
 /** How long the widget waits for the printers when it has to ask them itself. */
 const val WIDGET_READ_MILLIS = 8_000L
 
-// The widget is drawn by the launcher, outside the app's own theme, so it carries its own colours. Dark, as the app is
-// by default; the violet is for what is under way and for what can be tapped.
-// Each colour has a day and a night value, so that the widget follows the phone's theme as the app does.
-private val Back = ColorProvider(day = Color(0xFFF6F3FB), night = Color(0xFF14121A))
-private val Card = ColorProvider(day = Color(0xFFFFFFFF), night = Color(0xFF1F1D29))
-private val Violet = ColorProvider(day = Color(0xFF6D3FE0), night = Color(0xFFA78BFA))
-private val Problem = ColorProvider(day = Color(0xFFBE123C), night = Color(0xFFFB7185))
-private val Plain = ColorProvider(day = Color(0xFF1B1823), night = Color(0xFFEDEAF4))
-private val Dim = ColorProvider(day = Color(0xFF5F5B6B), night = Color(0xFF9D99AB))
-private val Track = ColorProvider(day = Color(0xFFDDD8E8), night = Color(0xFF34313F))
+// The widget is drawn by the launcher, outside the app's own theme, so it carries its own colours: the brand tokens
+// (design/tokens/nozzle.tokens.json), the same as the app. Each colour has a day and a night value, so that the widget
+// follows the phone's theme as the app does. Glance has no borders, so a card's fine border is a line-coloured box
+// one dp larger than the card.
+private val Day = NozzleTokens.lightPalette
+private val Night = NozzleTokens.darkPalette
+private fun token(pick: (NozzlePalette) -> Color) = ColorProvider(day = pick(Day), night = pick(Night))
+private val Back = token { it.background }
+private val Card = token { it.surface }
+private val Line = token { it.line }
+private val Accent = token { it.accent }
+private val Problem = token { it.danger }
+private val Heat = token { it.heat }
+private val Plain = token { it.text }
+private val Dim = token { it.textMuted }
+private val Track = token { it.surfaceSunken }
+private val Ready = ColorProvider(day = NozzleTokens.lightStatus.ready, night = NozzleTokens.darkStatus.ready)
 
 /**
  * The home-screen widget: every saved printer and what it is doing, in the words the app's own tiles use. It reads
@@ -95,21 +109,21 @@ class PrintersWidget : GlanceAppWidget() {
         }
         val open = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         provideContent {
-            Column(GlanceModifier.fillMaxSize().background(Back).cornerRadius(20.dp).padding(10.dp)) {
+            Column(GlanceModifier.fillMaxSize().background(Back).cornerRadius(22.dp).padding(10.dp)) {
                 if (reading != null && rows.isEmpty()) Box(GlanceModifier.fillMaxSize().clickable(actionStartActivity(open)), contentAlignment = Alignment.Center) {
                     Text("Add a printer in the app", style = TextStyle(color = Plain))
                 } else {
                     // A list that scrolls inside whatever room the launcher gives, so that many printers are not cut off.
                     LazyColumn(GlanceModifier.fillMaxWidth().defaultWeight()) {
                         itemsIndexed(rows, itemId = { index, _ -> index.toLong() }) { index, row ->
-                            Column(GlanceModifier.fillMaxWidth()) { Row(row, open); if (index != rows.lastIndex) Spacer(GlanceModifier.height(8.dp)) }
+                            Column(GlanceModifier.fillMaxWidth()) { PrinterRow(row, open); if (index != rows.lastIndex) Spacer(GlanceModifier.height(8.dp)) }
                         }
                         // What is shown is only as new as its reading, so the reading's time is always there. It is in
                         // the list so that at a large text size it scrolls rather than being cut short.
-                        item(itemId = Long.MAX_VALUE) { Text(foot, style = TextStyle(color = Dim), modifier = GlanceModifier.fillMaxWidth().padding(top = 8.dp)) }
+                        item(itemId = Long.MAX_VALUE) { Text(foot, style = TextStyle(color = Dim, fontSize = 12.sp), modifier = GlanceModifier.fillMaxWidth().padding(top = 8.dp, start = 4.dp)) }
                     }
-                    Box(GlanceModifier.fillMaxWidth().height(48.dp).clickable(actionRunCallback<RefreshWidget>()), contentAlignment = Alignment.CenterStart) {
-                        Text("Read again", style = TextStyle(color = Violet, fontWeight = FontWeight.Bold))
+                    Box(GlanceModifier.fillMaxWidth().height(48.dp).padding(start = 4.dp).clickable(actionRunCallback<RefreshWidget>()), contentAlignment = Alignment.CenterStart) {
+                        Text("\u21bb  Read again", style = TextStyle(color = Accent, fontWeight = FontWeight.Bold))
                     }
                 }
             }
@@ -154,20 +168,40 @@ class PrintersWidget : GlanceAppWidget() {
 }
 
 @Composable
-private fun Row(row: WidgetRow, open: Intent) {
+private fun PrinterRow(row: WidgetRow, open: Intent) {
     val v = row.view
-    val tone = when (v.tone) { Tone.ACTIVE -> Violet; Tone.PROBLEM -> Problem; Tone.QUIET -> Dim }
-    Column(GlanceModifier.fillMaxWidth().background(Card).cornerRadius(14.dp).padding(10.dp).clickable(actionStartActivity(open))) {
-        Text(row.label, style = TextStyle(color = Plain, fontWeight = FontWeight.Bold), maxLines = 1)
-        Text(if (v.percent != null) "${v.state}, ${v.percent}%" else v.state, style = TextStyle(color = tone))
-        if (v.filename != null) {
-            Text(v.filename, style = TextStyle(color = Dim), maxLines = 1)
-            Spacer(GlanceModifier.height(4.dp))
-            LinearProgressIndicator(progress = (v.percent ?: 0) / 100f, modifier = GlanceModifier.fillMaxWidth().height(6.dp).cornerRadius(3.dp),
-                color = Violet, backgroundColor = Track)
-        } else if (v.tone == Tone.PROBLEM) Text(v.detail, style = TextStyle(color = Dim), maxLines = 2)
-        if (v.nozzle != null || v.bed != null) Text(listOfNotNull(v.nozzle?.let { "Nozzle $it" }, v.bed?.let { "Bed $it" }).joinToString("   "), style = TextStyle(color = Plain))
+    // The state in the app's colours: violet for under way, red for a problem, teal for an idle printer ready to use.
+    val tone = when { v.tone == Tone.ACTIVE -> Accent; v.tone == Tone.PROBLEM -> Problem; v.state == "Idle" -> Ready; else -> Dim }
+    Box(GlanceModifier.fillMaxWidth().background(Line).cornerRadius(16.dp).padding(1.dp).clickable(actionStartActivity(open))) {
+        Column(GlanceModifier.fillMaxWidth().background(Card).cornerRadius(15.dp).padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(row.label, style = TextStyle(color = Plain, fontWeight = FontWeight.Bold, fontSize = 15.sp), maxLines = 1, modifier = GlanceModifier.defaultWeight())
+                if (v.percent != null) Text("${v.percent}%", style = TextStyle(color = tone, fontWeight = FontWeight.Medium, fontSize = 15.sp, fontFamily = FontFamily.Monospace), maxLines = 1)
+            }
+            Text("\u25cf  ${v.state}", style = TextStyle(color = tone, fontSize = 13.sp), maxLines = 1)
+            if (v.filename != null) {
+                Text(v.filename, style = TextStyle(color = Dim, fontSize = 13.sp), maxLines = 1)
+                Spacer(GlanceModifier.height(6.dp))
+                LinearProgressIndicator(progress = (v.percent ?: 0) / 100f, modifier = GlanceModifier.fillMaxWidth().height(5.dp).cornerRadius(3.dp),
+                    color = Accent, backgroundColor = Track)
+            } else if (v.tone == Tone.PROBLEM) Text(v.detail, style = TextStyle(color = Dim, fontSize = 13.sp), maxLines = 2)
+            if (v.nozzle != null || v.bed != null) {
+                Spacer(GlanceModifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    v.nozzle?.let { WidgetReadout("NOZZLE", it, if (v.tone == Tone.ACTIVE) Heat else Plain); Spacer(GlanceModifier.width(14.dp)) }
+                    v.bed?.let { WidgetReadout("BED", it, Plain) }
+                }
+            }
+        }
     }
+}
+
+/** "NOZZLE 215 °C": a small label and a number in even-width figures, as in the app. */
+@Composable
+private fun WidgetReadout(label: String, value: String, color: GlanceColor) {
+    Text(label, style = TextStyle(color = Dim, fontSize = 11.sp, fontWeight = FontWeight.Bold))
+    Spacer(GlanceModifier.width(5.dp))
+    Text(value, style = TextStyle(color = color, fontSize = 14.sp, fontFamily = FontFamily.Monospace), maxLines = 1)
 }
 
 class PrintersWidgetReceiver : GlanceAppWidgetReceiver() {

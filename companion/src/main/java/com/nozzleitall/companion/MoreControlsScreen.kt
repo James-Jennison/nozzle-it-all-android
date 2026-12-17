@@ -325,7 +325,7 @@ private fun MachineTab(printer: SavedPrinter, f: MoreFacts, busy: Boolean, step:
                     .padding(vertical = 10.dp, horizontal = 4.dp).testTag("more-tool-$t"), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     val swatch = fil?.color?.let { Color(it) }
                     Box(Modifier.size(22.dp).clip(CircleShape).background(swatch ?: Color.Transparent)
-                        .border(if (swatch == null) 1.dp else 2.dp, if (swatch == null) MaterialTheme.colorScheme.outline else Color.White.copy(alpha = 0.15f), CircleShape)
+                        .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
                         .semantics { contentDescription = if (swatch == null) "No colour reported" else "Filament colour" })
                     Text("T${toolNumber(t)}", style = MaterialTheme.typography.titleSmall, color = if (active || allowed) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(when { fil == null -> " "; fil.loaded == false -> "Empty"; else -> fil.material.ifBlank { " " } }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
