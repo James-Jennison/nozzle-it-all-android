@@ -96,4 +96,16 @@ class HomeScanTest {
         assertTrue(net.jamesjennison.klippercompanion.startVerifiedFor(PrinterKind.GENERIC_KLIPPER))
         assertTrue(serviceFor(SavedPrinter("a", "cc", "http://192.168.1.114", PrinterKind.ELEGOO_COSMOS)) is net.jamesjennison.klippercompanion.Moonraker)
     }
+
+    @Test fun aVpnIsNeverTheNetworkToSearch() {
+        val tailscale = HomeScan.Candidate(wifiOrCable = true, vpn = true, address = "100.64.0.5", prefix = 32)   // reports Wi-Fi and VPN
+        val wifi = HomeScan.Candidate(true, false, "192.168.1.20", 24)
+        val cell = HomeScan.Candidate(false, false, "100.64.7.9", 30)
+        assertEquals("192.168.1.20" to 24, HomeScan.pickOwn(listOf(cell, tailscale, wifi)))
+        assertEquals("192.168.1.20" to 24, HomeScan.pickOwn(listOf(tailscale, wifi)))
+        assertNull("a VPN over mobile data is not a home network", HomeScan.pickOwn(listOf(cell, tailscale)))
+        assertNull(HomeScan.pickOwn(emptyList()))
+        assertNull("a Wi-Fi network with no IPv4 address", HomeScan.pickOwn(listOf(HomeScan.Candidate(true, false, null, 0))))
+        assertEquals("the phone's own /24 minus the phone itself", 253, HomeScan.hostsToAsk("192.168.1.20", 24)!!.size)
+    }
 }

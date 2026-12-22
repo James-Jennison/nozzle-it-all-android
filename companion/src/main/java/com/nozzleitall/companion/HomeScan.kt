@@ -50,14 +50,27 @@ object HomeScan {
         return (span.first + 1 until span.last).filter { it != self }.map { "$a.$b.${parts[2]}.$it" }
     }
 
-    /** The phone's address and prefix length on Wi-Fi or a cable, or null when it is on neither (mobile data, no network). */
+    /** One of the phone's networks, as far as this search needs to know it. */
+    data class Candidate(val wifiOrCable: Boolean, val vpn: Boolean, val address: String?, val prefix: Int)
+
+    /**
+     * The phone's own address and prefix length on Wi-Fi or a cable, or null when it is on neither (mobile data, no
+     * network). A VPN (Tailscale, say) is often the phone's active network, with a tunnel address that is not on the
+     * home network at all, so the networks are taken one by one and a VPN is never the answer: the Wi-Fi or cable
+     * network underneath it is. Wi-Fi is preferred to a cable only by order; either is the home network.
+     */
+    fun pickOwn(networks: List<Candidate>): Pair<String, Int>? =
+        networks.firstOrNull { it.wifiOrCable && !it.vpn && it.address != null }?.let { it.address!! to it.prefix }
+
     fun ownNetwork(context: Context): Pair<String, Int>? {
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return null
-        val network = manager.activeNetwork ?: return null
-        val caps = manager.getNetworkCapabilities(network) ?: return null
-        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return null
-        val link = manager.getLinkProperties(network)?.linkAddresses?.firstOrNull { it.address is Inet4Address } ?: return null
-        return (link.address.hostAddress ?: return null) to link.prefixLength
+        val candidates = manager.allNetworks.mapNotNull { network ->
+            val caps = manager.getNetworkCapabilities(network) ?: return@mapNotNull null
+            val link = manager.getLinkProperties(network)?.linkAddresses?.firstOrNull { it.address is Inet4Address }
+            Candidate(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN), link?.address?.hostAddress, link?.prefixLength ?: 0)
+        }
+        return pickOwn(candidates)
     }
 
     /** What one host says to Moonraker's "who are you", as a printer, or null when it is not Moonraker. Two reads at most per port. */
