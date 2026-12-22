@@ -29,7 +29,7 @@ import java.util.Locale
 // PrinterProfile.serial holds the same device serial number alone (for display); PrinterProfile.apiKey holds the
 // chosen baud rate as plain text ("115200" or "250000"). Never verified on real hardware yet (UsbSerialPrinter.
 // START_VERIFIED / UPLOAD_VERIFIED are both false) - see UsbSerialPrinter.kt.
-enum class PrinterKind { GENERIC_KLIPPER, SNAPMAKER_U1_PAXX, BAMBU_LAB, PRUSA_LINK, OCTOPRINT, SNAPMAKER_U1, ELEGOO, CREALITY, FLASHFORGE, DUET, ULTIMAKER, REPETIER, ANYCUBIC_LAN, SNAPMAKER_A_SERIES, SNAPMAKER_SACP, USB_SERIAL }
+enum class PrinterKind { GENERIC_KLIPPER, SNAPMAKER_U1_PAXX, BAMBU_LAB, PRUSA_LINK, OCTOPRINT, SNAPMAKER_U1, ELEGOO, CREALITY, FLASHFORGE, DUET, ULTIMAKER, REPETIER, ANYCUBIC_LAN, SNAPMAKER_A_SERIES, SNAPMAKER_SACP, USB_SERIAL, ELEGOO_COSMOS }
 // WO-13: which OrcaSlicer profile family a printer needs - a hardware-model distinction, not a
 // protocol one (unlike PrinterKind - both SNAPMAKER_U1 and ELEGOO_CENTAURI_CARBON speak
 // GENERIC_KLIPPER-shaped Moonraker, but need different slicer profiles). Null means "no slicing

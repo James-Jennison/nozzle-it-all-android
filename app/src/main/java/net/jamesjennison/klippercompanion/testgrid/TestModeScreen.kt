@@ -118,6 +118,7 @@ private fun kindLabel(k: net.jamesjennison.klippercompanion.PrinterKind) = when 
     net.jamesjennison.klippercompanion.PrinterKind.SNAPMAKER_A_SERIES -> "Snapmaker 2.0 (A-series)"
     net.jamesjennison.klippercompanion.PrinterKind.SNAPMAKER_SACP -> "Snapmaker J1 / Artisan"
     net.jamesjennison.klippercompanion.PrinterKind.USB_SERIAL -> "USB cable"
+    net.jamesjennison.klippercompanion.PrinterKind.ELEGOO_COSMOS -> "Elegoo Centauri Carbon (COSMOS)"
 }
 
 private fun familyLabel(f: String) = when (f) {

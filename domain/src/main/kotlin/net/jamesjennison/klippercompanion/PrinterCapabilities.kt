@@ -101,6 +101,15 @@ fun capabilitiesFor(kind: PrinterKind): PrinterCapabilities = when (kind) {
         hasBespok3d = true, hasMultiAce = false, verifiedOnRealHardware = false,
         supportsJog = true, supportsBedLevelingTrigger = true, supportsTimelapseTrigger = true, supportsFilamentLoadUnload = true,
     )
+    // Elegoo Centauri Carbon running OpenCentauri COSMOS (Klipper + Moonraker, with or without a CANVAS driven by AFC).
+    // Read and controlled the Klipper way; no stock-firmware (SDCP) path. Its start from the phone is off until it has a
+    // verified physical print (CosmosCentauri.START_VERIFIED, COMPANION_PLAN rule 7), so the capabilities say unverified.
+    PrinterKind.ELEGOO_COSMOS -> PrinterCapabilities(
+        transport = PrinterTransport.MOONRAKER, supportsPauseResumeCancel = true, supportsCamera = true,
+        supportsKlipperExtras = true, supportsNativePrintFileFlow = false, acceptsOnDeviceSlicedGcode = true,
+        hasBespok3d = false, hasMultiAce = false, verifiedOnRealHardware = false,
+        supportsJog = true, supportsBedLevelingTrigger = true, supportsTimelapseTrigger = true, supportsFilamentLoadUnload = true,
+    )
     PrinterKind.BAMBU_LAB -> PrinterCapabilities(
         transport = PrinterTransport.BAMBU_MQTT, supportsPauseResumeCancel = true, supportsCamera = true,
         supportsKlipperExtras = false, supportsNativePrintFileFlow = true, acceptsOnDeviceSlicedGcode = true,
@@ -219,6 +228,7 @@ fun startVerifiedFor(kind: PrinterKind): Boolean = when (kind) {
     PrinterKind.SNAPMAKER_A_SERIES -> SnapmakerSstp.START_VERIFIED
     PrinterKind.SNAPMAKER_SACP -> SnapmakerSacp.START_VERIFIED
     PrinterKind.USB_SERIAL -> UsbSerialPrinter.START_VERIFIED
+    PrinterKind.ELEGOO_COSMOS -> CosmosCentauri.START_VERIFIED
     else -> true
 }
 
@@ -231,3 +241,10 @@ fun sendAllowedStates(kind: PrinterKind): Set<String> {
     val idle = setOf("standby", "complete", "cancelled", "error")
     return if (!capabilitiesFor(kind).readsPrinterState && !startVerifiedFor(kind)) idle + "unknown" else idle
 }
+
+/**
+ * The Elegoo Centauri Carbon on OpenCentauri COSMOS as a printer kind. It is read and controlled over Moonraker like any
+ * Klipper printer, but a print is not started on it from the phone until the Owner has watched one normal physical print
+ * start this way (COMPANION_PLAN rule 7). Flip this only with that evidence.
+ */
+object CosmosCentauri { const val START_VERIFIED = false }

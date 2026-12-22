@@ -75,7 +75,8 @@ object HomeScan {
             val found = PrinterDiscovery.classifyMoonraker(plain(info?.optString("hostname"), 60), plain(info?.optString("app"), 60), version, if (port == 80) host else "$host:$port")
             // One more read for a printer the version text did not place: what it is made of says more than what it is called.
             val objects = if (found.kind == PrinterKind.GENERIC_KLIPPER) get(http, "$base/printer/objects/list")?.optJSONObject("result")?.optJSONArray("objects") else null
-            return asU1IfItIsOne(found, objects?.let { list -> (0 until list.length()).map { list.optString(it) } }.orEmpty(), version)
+            val names = objects?.let { list -> (0 until list.length()).map { list.optString(it) } }.orEmpty()
+            return asCosmosCentauriIfItIsOne(asU1IfItIsOne(found, names, version), names)
         }
         return null
     }
@@ -92,6 +93,25 @@ object HomeScan {
         if (found.kind == PrinterKind.GENERIC_KLIPPER && found.slicingModel == net.jamesjennison.klippercompanion.SlicingPrinterModel.GENERIC_KLIPPER && U1_OBJECT in objects)
             found.copy(kind = PrinterKind.SNAPMAKER_U1, slicingModel = net.jamesjennison.klippercompanion.SlicingPrinterModel.SNAPMAKER_U1, detail = "Snapmaker U1" + (if (version.isNotBlank()) " ($version)" else ""))
         else found
+
+    /**
+     * A Centauri Carbon running COSMOS (the discovery names it by the firmware's own app string) is its own printer kind
+     * here, so it is listed and saved as that, not as plain Klipper. An `AFC` object in Klipper's list means a CANVAS is
+     * fitted. The classification itself is shared with the older app and left as it is.
+     */
+    fun asCosmosCentauriIfItIsOne(found: DiscoveredPrinter, objects: List<String> = emptyList()): DiscoveredPrinter {
+        if (found.kind != PrinterKind.GENERIC_KLIPPER || found.slicingModel !in COSMOS_MODELS) return found
+        val canvas = AFC_OBJECT in objects
+        val model = if (canvas) net.jamesjennison.klippercompanion.SlicingPrinterModel.ELEGOO_CENTAURI_CARBON_COSMOS_CANVAS else net.jamesjennison.klippercompanion.SlicingPrinterModel.ELEGOO_CENTAURI_CARBON
+        val version = found.detail.substringAfter("(", "").substringBeforeLast(")", "")
+        return found.copy(kind = PrinterKind.ELEGOO_COSMOS, slicingModel = model,
+            detail = (if (canvas) "Elegoo Centauri Carbon with CANVAS (COSMOS)" else "Elegoo Centauri Carbon (COSMOS)") + (if (version.isNotBlank()) " ($version)" else ""))
+    }
+
+    /** Klipper's name for AFC, which drives the Elegoo CANVAS on COSMOS. */
+    const val AFC_OBJECT = "AFC"
+
+    private val COSMOS_MODELS = setOf(net.jamesjennison.klippercompanion.SlicingPrinterModel.ELEGOO_CENTAURI_CARBON, net.jamesjennison.klippercompanion.SlicingPrinterModel.ELEGOO_CENTAURI_CARBON_COSMOS_CANVAS)
 
     /** Text from a device on the network, made safe to show: no control or format characters, no line breaks, bounded. */
     fun plain(text: String?, limit: Int): String = text.orEmpty().filter { !it.isISOControl() && Character.getType(it) != Character.FORMAT.toInt() }.trim().take(limit)

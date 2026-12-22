@@ -33,10 +33,11 @@ data class UiState(val busy: Map<String, Control> = emptyMap(), val loaded: Bool
 /** The printer kinds this build shows. A kind is added here only once its screens have been run against a simulator or a printer. */
 val OFFERED_KINDS: List<Pair<PrinterKind, String>> = listOf(
     PrinterKind.GENERIC_KLIPPER to "Klipper (Moonraker)",
-    PrinterKind.SNAPMAKER_U1 to "Snapmaker U1")
+    PrinterKind.SNAPMAKER_U1 to "Snapmaker U1",
+    PrinterKind.ELEGOO_COSMOS to "Centauri Carbon (COSMOS)")
 
 fun serviceFor(printer: SavedPrinter): PrinterService = when (printer.kind) {
-    PrinterKind.GENERIC_KLIPPER, PrinterKind.SNAPMAKER_U1 -> Moonraker(printer.address, printer.apiKey)
+    PrinterKind.GENERIC_KLIPPER, PrinterKind.SNAPMAKER_U1, PrinterKind.ELEGOO_COSMOS -> Moonraker(printer.address, printer.apiKey)
     else -> throw IllegalArgumentException("This build does not show ${printer.kind.name} printers yet.")
 }
 

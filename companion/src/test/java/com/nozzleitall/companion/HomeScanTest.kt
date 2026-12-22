@@ -3,6 +3,7 @@ package com.nozzleitall.companion
 import net.jamesjennison.klippercompanion.DiscoveredPrinter
 import net.jamesjennison.klippercompanion.PrinterKind
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -28,6 +29,7 @@ class HomeScanTest {
     @Test fun onlyAKindThisAppShowsIsOffered() {
         fun found(kind: PrinterKind) = DiscoveredPrinter("192.168.1.5", kind, "p", null)
         assertEquals(PrinterKind.SNAPMAKER_U1, HomeScan.offered(found(PrinterKind.SNAPMAKER_U1))); assertEquals(PrinterKind.GENERIC_KLIPPER, HomeScan.offered(found(PrinterKind.GENERIC_KLIPPER)))
+        assertEquals(PrinterKind.ELEGOO_COSMOS, HomeScan.offered(found(PrinterKind.ELEGOO_COSMOS)))
         for (kind in PrinterKind.entries - OFFERED_KINDS.map { it.first }.toSet()) assertNull(kind.name, HomeScan.offered(found(kind)))
     }
 
@@ -68,5 +70,30 @@ class HomeScanTest {
         val stock = classify("u1", "", "1.6.0.267_20260815150420", "192.168.1.7", false, false)
         assertEquals(stock, HomeScan.asU1IfItIsOne(stock, u1Objects, "1.6.0.267_20260815150420")); assertEquals(PrinterKind.SNAPMAKER_U1, stock.kind)
         assertEquals(listOf(80, 7125), HomeScan.PORTS)
+    }
+
+    @Test fun aCentauriCarbonOnCosmosIsItsOwnKindAndAnAfcObjectMeansACanvas() {
+        val classify = net.jamesjennison.klippercompanion.PrinterDiscovery::classifyMoonraker
+        val plain = classify("centauri-carbon-1", "OpenCentauri Cosmos", "Release - 26.10.1", "192.168.1.114", false, false)
+        assertEquals("the shared classification is unchanged", PrinterKind.GENERIC_KLIPPER, plain.kind)
+        val noCanvas = HomeScan.asCosmosCentauriIfItIsOne(plain, listOf("gcode_move", "extruder"))
+        assertEquals(PrinterKind.ELEGOO_COSMOS, noCanvas.kind); assertEquals(net.jamesjennison.klippercompanion.SlicingPrinterModel.ELEGOO_CENTAURI_CARBON, noCanvas.slicingModel)
+        assertEquals("Elegoo Centauri Carbon (COSMOS) (Release - 26.10.1)", noCanvas.detail); assertEquals("192.168.1.114", noCanvas.address); assertEquals("centauri-carbon-1", noCanvas.name)
+        val canvas = HomeScan.asCosmosCentauriIfItIsOne(plain, listOf("gcode_move", "extruder", "AFC", "AFC_lane CANVAS_1"))
+        assertEquals(PrinterKind.ELEGOO_COSMOS, canvas.kind); assertEquals(net.jamesjennison.klippercompanion.SlicingPrinterModel.ELEGOO_CENTAURI_CARBON_COSMOS_CANVAS, canvas.slicingModel)
+        assertEquals("Elegoo Centauri Carbon with CANVAS (COSMOS) (Release - 26.10.1)", canvas.detail)
+        // Anything else is left as it was: plain Klipper, a U1, and a printer the discovery already placed as a Carbon on stock firmware.
+        val voron = classify("voron", "", "v0.12.0-300", "192.168.1.9", false, false)
+        assertEquals(voron, HomeScan.asCosmosCentauriIfItIsOne(voron, listOf("AFC")))
+        val u1 = classify("u1", "", "1.6.0.267_20260815150420", "192.168.1.7", false, false)
+        assertEquals(u1, HomeScan.asCosmosCentauriIfItIsOne(u1, listOf("AFC")))
+    }
+
+    @Test fun aCosmosCentauriCanBeReadButNotStartedFromThePhone() {
+        val caps = net.jamesjennison.klippercompanion.capabilitiesFor(PrinterKind.ELEGOO_COSMOS)
+        assertEquals(net.jamesjennison.klippercompanion.PrinterTransport.MOONRAKER, caps.transport); assertTrue(caps.supportsCamera); assertFalse("not yet run on a real print from the phone", caps.verifiedOnRealHardware)
+        assertFalse("start is off until one verified physical print (COMPANION_PLAN rule 7)", net.jamesjennison.klippercompanion.startVerifiedFor(PrinterKind.ELEGOO_COSMOS))
+        assertTrue(net.jamesjennison.klippercompanion.startVerifiedFor(PrinterKind.GENERIC_KLIPPER))
+        assertTrue(serviceFor(SavedPrinter("a", "cc", "http://192.168.1.114", PrinterKind.ELEGOO_COSMOS)) is net.jamesjennison.klippercompanion.Moonraker)
     }
 }
