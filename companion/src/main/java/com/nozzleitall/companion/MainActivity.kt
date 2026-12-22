@@ -194,13 +194,13 @@ fun CompanionApp(model: PrintersViewModel = viewModel()) {
         open != null && controlsOf == open.id -> { BackHandler { controlsOf = null }; MoreControlsScreen(open, back = { controlsOf = null }) }
         open != null && filesOf == open.id -> { BackHandler { filesOf = null }; PrinterFilesScreen(open, back = { filesOf = null }) }
         open != null -> { BackHandler { openId = null }; PrinterScreen(open, state.readings[open.id], state.busy[open.id], model, back = { openId = null }, remove = { model.remove(open.id); openId = null }, files = { filesOf = open.id }, more = { controlsOf = open.id }) }
-        else -> PrintersScreen(state, add = { adding = true }, open = { openId = it }, startNewList = model::startNewList, history = { history = true })
+        else -> PrintersScreen(state, model, add = { adding = true }, open = { openId = it }, startNewList = model::startNewList, history = { history = true })
     }
 }
 
 
 @Composable
-private fun PrintersScreen(state: UiState, add: () -> Unit, open: (String) -> Unit, startNewList: () -> Unit, history: () -> Unit) {
+private fun PrintersScreen(state: UiState, model: PrintersViewModel, add: () -> Unit, open: (String) -> Unit, startNewList: () -> Unit, history: () -> Unit) {
     Page("Printers") {
         when {
             !state.loaded -> Text("Reading your saved printers.")
@@ -220,7 +220,7 @@ private fun PrintersScreen(state: UiState, add: () -> Unit, open: (String) -> Un
             }
             else -> {
                 SectionLabel("${state.printers.size} ${if (state.printers.size == 1) "printer" else "printers"}")
-                for (p in state.printers) Tile(p, tileOf(state.readings[p.id]), onClick = { open(p.id) })
+                state.printers.forEachIndexed { index, p -> Tile(p, tileOf(state.readings[p.id]), model, live = index < LIVE_TILES, onClick = { open(p.id) }) }
                 // Side by side where there is room, one under the other at a large text size or on a small screen.
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     androidx.compose.material3.FilledTonalButton(onClick = add, modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("add-another")) {
@@ -598,12 +598,64 @@ private fun toneColor(tone: Tone) = when (tone) {
     Tone.QUIET -> MaterialTheme.colorScheme.onSurfaceVariant
 }
 
+/** How many tiles, from the top of the list, show a moving picture; the rest show still pictures, so many printers do not all stream at once. */
+private const val LIVE_TILES = 4
+
 @Composable
-private fun Tile(printer: SavedPrinter, view: TileView, onClick: () -> Unit) {
+private fun Tile(printer: SavedPrinter, view: TileView, model: PrintersViewModel, live: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(18.dp)
+    val owner = LocalLifecycleOwner.current
+    // The printer's camera, asked for each time the screen comes back and again every ten seconds until one is found.
+    // A printer with no camera has no picture area: its tile is as it was.
+    var camera by remember(printer.id) { mutableStateOf<net.jamesjennison.klippercompanion.Camera?>(null) }
+    var started by remember(printer.id) { mutableStateOf(false) }
+    LaunchedEffect(printer, owner) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            started = true
+            try { while (camera == null) { camera = model.cameraOf(printer).first; if (camera == null) delay(10_000) }; kotlinx.coroutines.awaitCancellation() }
+            finally { started = false }
+        }
+    }
     Surface(shape = shape, color = if (view.tone == Tone.ACTIVE) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer, border = androidx.compose.foundation.BorderStroke(1.dp, if (view.tone == Tone.ACTIVE) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth().clip(shape).clickable(onClickLabel = "Open ${printer.label}", onClick = onClick).testTag("printer-tile:${printer.id}")) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { TileBody(printer.label, view) }
+        val c = camera
+        if (c == null) Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { TileBody(printer.label, view) }
+        else Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            TilePreview(printer, c, model, live, started, onClick, Modifier.weight(0.42f).align(Alignment.Top))
+            Column(Modifier.weight(0.58f), verticalArrangement = Arrangement.spacedBy(6.dp)) { TileBody(printer.label, view) }
+        }
+    }
+}
+
+/**
+ * The camera's picture at the left of a tile: moving where the printer's camera gives one and this tile is one of the
+ * first [LIVE_TILES], still pictures otherwise or when the moving one does not start in time. A tap anywhere on it opens
+ * the printer, the same as a tap on the rest of the tile; the large picture is on the printer's own screen.
+ */
+@Composable
+private fun TilePreview(printer: SavedPrinter, camera: net.jamesjennison.klippercompanion.Camera, model: PrintersViewModel, live: Boolean, started: Boolean, onOpen: () -> Unit, modifier: Modifier) {
+    val kind = videoKind(camera)
+    var gaveUp by remember(printer.id) { mutableStateOf(false) }
+    var video by remember(printer.id) { mutableStateOf(VideoState()) }
+    val moving = live && kind != VideoKind.NONE && !gaveUp
+    if (moving && started) LaunchedEffect(printer.id, camera) { delay(VIDEO_PATIENCE_MS); if (video.pictures == 0L) gaveUp = true }
+    val label = "Camera of ${printer.label}"
+    Box(modifier.aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp)).background(Color.Black).testTag("tile-camera:${printer.id}")) {
+        when {
+            !started -> {}
+            moving && kind == VideoKind.WEBRTC -> WebRtcVideo(printer.address, camera, Modifier.matchParentSize(), label) { video = it }
+            moving && kind == VideoKind.MJPEG -> MjpegVideo(printer.address, camera, Modifier.matchParentSize(), label) { video = it }
+            else -> StillPictures(printer, model, Modifier.matchParentSize(), label)
+        }
+        // Over the picture, because a web view under it would keep the touch to itself.
+        Box(Modifier.matchParentSize().clickable(onClickLabel = "Open ${printer.label}", role = Role.Button, onClick = onOpen))
+        val still = !moving || !video.playing
+        val badge = if (moving && video.playing) Color(0xFF5EEAD4) else Color(0xFFC9D1D5)
+        if (started) Row(Modifier.align(Alignment.TopStart).padding(5.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 7.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (!still) Box(Modifier.size(5.dp).clip(CircleShape).background(badge))
+            Text(if (still) "STILL" else "LIVE", fontSize = 9.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, letterSpacing = 0.6.sp, color = badge, maxLines = 1, softWrap = false)
+        }
     }
 }
 
