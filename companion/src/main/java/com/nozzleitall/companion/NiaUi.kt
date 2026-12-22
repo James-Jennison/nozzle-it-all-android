@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -149,7 +151,9 @@ internal fun Page(title: String, back: (() -> Unit)? = null, status: PageStatus?
             },
             navigationIcon = { if (back != null) IconButton(onClick = back, modifier = Modifier.testTag("back")) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } })
     }) { inner ->
-        Column(Modifier.padding(inner).fillMaxSize()) {
+        // The app draws behind the system bars (enableEdgeToEdge), so Android no longer resizes the window for the keyboard:
+        // the page does it, by the keyboard's height less the bars already padded, and the field being typed in scrolls into view.
+        Column(Modifier.padding(inner).consumeWindowInsets(inner).imePadding().fillMaxSize()) {
             top?.let { Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 12.dp)) { it() } }
             val body = Modifier.fillMaxSize().let { if (scroll) it.verticalScroll(rememberScrollState()) else it }.padding(horizontal = 16.dp).padding(bottom = 24.dp)
             Column(body, verticalArrangement = Arrangement.spacedBy(12.dp)) { content() }
