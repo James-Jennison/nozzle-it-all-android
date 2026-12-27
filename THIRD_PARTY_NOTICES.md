@@ -259,9 +259,9 @@ package at `/usr/share/doc/nozzle-it-all/GCC-runtime-copyright` alongside this f
 The phone companion's debug builds include `com.google.ar:core` 1.58.0 (Google LLC) for the developer's Scan probe
 (`companion/src/debug`). Release builds do not include it. The published library is **not** under an open source licence:
 its package metadata names the ARCore Additional Terms of Service (https://developers.google.com/ar/develop/terms). The
-Apache-2.0 licence of the `google-ar/arcore-android-sdk` sample repository does not cover the library. Whether it may be
-shipped in a release of this AGPL-3.0-or-later app has not been decided or reviewed; decide that before moving it out of
-the debug build. The probe's screen shows the ARCore privacy notice.
+Apache-2.0 licence of the `google-ar/arcore-android-sdk` sample repository does not cover the library. Owner decision 2026-12-27: it is not shipped in release builds (engineering review in the NIA-wxWidget notes,
+not legal advice: bundling it in this AGPL-3.0-or-later app very likely conflicts with the AGPL). It stays in debug
+builds only, and a debug APK is not given to anyone else. The probe's screen shows the ARCore privacy notice.
 
 ## Planned future incorporation
 
