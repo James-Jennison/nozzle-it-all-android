@@ -528,6 +528,23 @@ async def self_test():
             saved = json.load(f)
         check("summary written when the client drops", done and saved["frames"] == 3 and saved["kept"] == 2)
 
+    # A Turntable still from the phone's own camera (CameraX): no pose, no texture intrinsics, protocol 2 as before.
+    with tempfile.TemporaryDirectory() as root:
+        session = Session(root)
+        header = {"type": "keyframe", "mode": "turntable", "height": 1, "step": 1, "seq": 0, "timestampNs": 1, "sentNs": 2,
+                  "tracking": "NONE", "source": "camerax", "rotationDegrees": 90, "intrinsicsVerified": False,
+                  "intrinsics": {"fx": 2500.0, "fy": 2500.0, "cx": 2000.0, "cy": 1500.0, "width": 4000, "height": 3000},
+                  "jpegBytes": 4, "depthBytes": 0, "confidenceBytes": 0}
+        text = json.dumps(header).encode()
+        ack = json.loads(session.keyframe(MAGIC + struct.pack(">I", len(text)) + text + b"jpeg", 5))
+        summary = session.close()
+        with open(os.path.join(session.folder, "poses.jsonl")) as f:
+            line = json.loads(f.read())
+        with open(os.path.join(session.folder, "intrinsics.jsonl")) as f:
+            lens = json.loads(f.read())
+        check("camera still without a pose stored and confirmed", ack["type"] == "ack" and ack["stored"] == 1 and summary["kept"] == 1
+              and "pose" not in line and line["source"] == "camerax" and lens["image"]["width"] == 4000 and lens["texture"] is None)
+
     for bad in (b"junk", MAGIC + struct.pack(">I", 50) + b"{}", make_keyframe(0, b"a", b"", b"", 0) + b"x"):
         try:
             parse_keyframe(bad)
