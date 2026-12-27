@@ -69,16 +69,23 @@ data class ScanSettings(
     val turnDeg: String = "4",
     val rate: String = "5",
     val sharp: String = "0",
+    /** Turntable: the still's size as "WxH" (blank: the default), its JPEG quality, and whether focus and exposure are held. */
+    val resolutionId: String = "",
+    val stillQuality: String = "100",
+    val lockFocus: Boolean = true,
 ) {
     fun live() = LiveSettings(GateSettings(moveMm.toDoubleOrNull() ?: 15.0, turnDeg.toDoubleOrNull() ?: 4.0, rate.toDoubleOrNull() ?: 5.0, sharp.toDoubleOrNull() ?: 0.0),
         (quality.toIntOrNull() ?: 90).coerceIn(1, 100), delayMs, warnRatio)
+
+    val stillJpegQuality: Int get() = (stillQuality.toIntOrNull() ?: 100).coerceIn(1, 100)
 
     val warnRatio: Double get() = (warnPercent.toIntOrNull() ?: 60).coerceIn(0, 100) / 100.0
 
     fun save(prefs: SharedPreferences) {
         prefs.edit().putString("mode", mode.name).putString("receiver", receiver).putInt("marks", marks).putInt("heights", heights).putString("configId", configId)
             .putBoolean("depth", depth).putBoolean("autofocus", autofocus).putLong("delayMs", delayMs).putBoolean("volumeKey", volumeKey).putString("warnPercent", warnPercent)
-            .putString("quality", quality).putString("moveMm", moveMm).putString("turnDeg", turnDeg).putString("rate", rate).putString("sharp", sharp).apply()
+            .putString("quality", quality).putString("moveMm", moveMm).putString("turnDeg", turnDeg).putString("rate", rate).putString("sharp", sharp)
+            .putString("resolutionId", resolutionId).putString("stillQuality", stillQuality).putBoolean("lockFocus", lockFocus).apply()
     }
 
     companion object {
@@ -90,6 +97,7 @@ data class ScanSettings(
                 depth = prefs.getBoolean("depth", d.depth), autofocus = prefs.getBoolean("autofocus", d.autofocus), delayMs = prefs.getLong("delayMs", d.delayMs),
                 volumeKey = prefs.getBoolean("volumeKey", d.volumeKey), warnPercent = text("warnPercent", d.warnPercent), quality = text("quality", d.quality),
                 moveMm = text("moveMm", d.moveMm), turnDeg = text("turnDeg", d.turnDeg), rate = text("rate", d.rate), sharp = text("sharp", d.sharp),
+                resolutionId = text("resolutionId", d.resolutionId), stillQuality = text("stillQuality", d.stillQuality), lockFocus = prefs.getBoolean("lockFocus", d.lockFocus),
             )
         }
     }
@@ -118,7 +126,8 @@ internal fun BottomSheet(title: String, done: String, close: () -> Unit, content
 
 /** The settings. While a session runs ([locked]) what only Start applies is shown dimmed and cannot be changed. */
 @Composable
-internal fun SettingsContent(value: ScanSettings, change: (ScanSettings) -> Unit, configs: List<CameraChoice>, locked: Boolean, details: @Composable ColumnScope.() -> Unit) {
+internal fun SettingsContent(value: ScanSettings, change: (ScanSettings) -> Unit, configs: List<CameraChoice>, resolutions: List<Resolution>, locked: Boolean,
+                             details: @Composable ColumnScope.() -> Unit) {
     val dim = if (locked) Modifier.alpha(0.4f) else Modifier
     OutlinedTextField(value.receiver, { change(value.copy(receiver = it)) }, label = { Text("Receiver (host:port)") }, singleLine = true, enabled = !locked,
         modifier = Modifier.fillMaxWidth().testTag("scan-receiver"), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false))
@@ -127,32 +136,33 @@ internal fun SettingsContent(value: ScanSettings, change: (ScanSettings) -> Unit
     if (locked) Text("locked while a session runs", style = MaterialTheme.typography.bodySmall, color = LocalNia.current.status.paused)
     Setting("Mark every", dim) { Choice(listOf(24 to "15° (24)", 36 to "10° (36)"), value.marks, !locked) { change(value.copy(marks = it)) } }
     Setting("Heights", dim) { Choice(listOf(2 to "2", 3 to "3"), value.heights, !locked) { change(value.copy(heights = it)) } }
-    var choosing by remember { mutableStateOf(false) }
-    val config = configs.firstOrNull { it.id == value.configId } ?: configs.firstOrNull()
-    Box {
-        Column(dim.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = !locked && configs.isNotEmpty()) { choosing = true }.padding(vertical = 6.dp).testTag("scan-config")) {
-            Text("Camera configuration")
-            Muted(config?.label ?: "Read after the camera is allowed")
-        }
-        DropdownMenu(choosing, { choosing = false }) {
-            configs.forEach { c -> DropdownMenuItem(text = { Text(c.label, style = MaterialTheme.typography.bodySmall) }, onClick = { change(value.copy(configId = c.id)); choosing = false }) }
-        }
+    val turntable = value.mode == ScanMode.TURNTABLE
+    if (turntable) {
+        Picker("Still size", chooseResolution(resolutions, value.resolutionId)?.let(::resolutionLabel), resolutions.map { it.id to resolutionLabel(it) },
+            locked, "scan-resolution", dim) { change(value.copy(resolutionId = it)) }
+        NumberField("Still JPEG quality, 1 to 100", value.stillQuality, !locked) { change(value.copy(stillQuality = it)) }
+        Toggle("Hold focus and exposure at each height", value.lockFocus, !locked, "scan-lock-focus", dim) { change(value.copy(lockFocus = it)) }
+    } else {
+        Picker("Camera configuration", (configs.firstOrNull { it.id == value.configId } ?: configs.firstOrNull())?.label, configs.map { it.id to it.label },
+            locked, "scan-config", dim) { change(value.copy(configId = it)) }
+        Toggle("Send depth and confidence", value.depth, !locked, "scan-depth", dim) { change(value.copy(depth = it)) }
+        Toggle("Autofocus", value.autofocus, !locked, "scan-autofocus", dim) { change(value.copy(autofocus = it)) }
     }
-    Toggle("Send depth and confidence", value.depth, !locked, "scan-depth", dim) { change(value.copy(depth = it)) }
-    Toggle("Autofocus", value.autofocus, !locked, "scan-autofocus", dim) { change(value.copy(autofocus = it)) }
     HorizontalDivider()
     SectionLabel("Can change at any time")
     Setting("Take after press") { Choice(listOf(0L to "0 s", 500L to "0.5 s", 2000L to "2 s"), value.delayMs, true) { change(value.copy(delayMs = it)) } }
     Toggle("Volume key captures", value.volumeKey, true, "scan-volume") { change(value.copy(volumeKey = it)) }
     NumberField("Warn when softer than, %", value.warnPercent) { change(value.copy(warnPercent = it)) }
-    NumberField("JPEG quality, 1 to 100", value.quality) { change(value.copy(quality = it)) }
-    Expandable("Continuous mode: keyframe gates") {
-        NumberField("Move at least, mm", value.moveMm) { change(value.copy(moveMm = it)) }
-        NumberField("or turn at least, degrees", value.turnDeg) { change(value.copy(turnDeg = it)) }
-        NumberField("At most, per second", value.rate) { change(value.copy(rate = it)) }
-        NumberField("Sharpness at least (0 is off)", value.sharp) { change(value.copy(sharp = it)) }
+    if (!turntable) {
+        NumberField("JPEG quality, 1 to 100", value.quality) { change(value.copy(quality = it)) }
+        Expandable("Continuous mode: keyframe gates") {
+            NumberField("Move at least, mm", value.moveMm) { change(value.copy(moveMm = it)) }
+            NumberField("or turn at least, degrees", value.turnDeg) { change(value.copy(turnDeg = it)) }
+            NumberField("At most, per second", value.rate) { change(value.copy(rate = it)) }
+            NumberField("Sharpness at least (0 is off)", value.sharp) { change(value.copy(sharp = it)) }
+        }
     }
-    Expandable("Phone, ARCore, readouts, log file", details)
+    Expandable(if (turntable) "Phone, camera, readouts, log file" else "Phone, ARCore, readouts, log file", details)
     Muted("Saved on this phone as you change it.")
 }
 
@@ -183,9 +193,24 @@ internal fun <T> Choice(items: List<Pair<T, String>>, chosen: T, enabled: Boolea
     }
 }
 
+/** One of a list, chosen from a menu. */
 @Composable
-private fun NumberField(label: String, value: String, change: (String) -> Unit) {
-    OutlinedTextField(value, change, label = { Text(label) }, singleLine = true, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+private fun Picker(label: String, chosen: String?, items: List<Pair<String, String>>, locked: Boolean, tag: String, modifier: Modifier, choose: (String) -> Unit) {
+    var choosing by remember { mutableStateOf(false) }
+    Box {
+        Column(modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = !locked && items.isNotEmpty()) { choosing = true }.padding(vertical = 6.dp).testTag(tag)) {
+            Text(label)
+            Muted(chosen ?: "Read after the camera is allowed")
+        }
+        DropdownMenu(choosing, { choosing = false }) {
+            items.forEach { (id, words) -> DropdownMenuItem(text = { Text(words, style = MaterialTheme.typography.bodySmall) }, onClick = { choose(id); choosing = false }) }
+        }
+    }
+}
+
+@Composable
+private fun NumberField(label: String, value: String, enabled: Boolean = true, change: (String) -> Unit) {
+    OutlinedTextField(value, change, label = { Text(label) }, singleLine = true, enabled = enabled, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
 }
 
 @Composable

@@ -193,10 +193,12 @@ internal fun turntableMessage(state: ProbeState, warnRatio: Double): Pair<String
     val ratio = last?.softRatio
     val line = when {
         state.lost -> "Capture is off." to true
+        state.source.phase == SourcePhase.FAILED -> (state.source.problem ?: "The camera is not available.") to true
         state.message != null -> state.message to true
         state.capturing -> "Taking the picture. Keep still." to false
         last != null && ratio != null && ratio < warnRatio -> "Frame ${plan.taken} (height ${last.height}, step ${last.step}) looks soft: ${(ratio * 100).toInt()}% of this height's usual.\nPress Undo, turn back one mark, capture again." to true
         !state.connected -> "Connecting to the receiver." to false
+        state.source.phase == SourcePhase.OPENING -> "Opening the camera." to false
         plan.awaitingHeight -> "Capture is off until the phone is in place." to false
         at != null -> "Turn the paper to mark ${at.step}, take your hand away, then Capture.\nKeep the phone $CAPTURE_DISTANCE from the object." to false
         else -> "" to false
@@ -211,7 +213,8 @@ internal fun turntableMessage(state: ProbeState, warnRatio: Double): Pair<String
 internal fun CaptureRow(state: ProbeState, undo: () -> Unit, capture: () -> Unit, skip: () -> Unit, cancel: () -> Unit) {
     val plan = state.plan ?: return
     val free = !state.lost && !state.capturing
-    val ready = free && state.connected && !plan.awaitingHeight && plan.target != null
+    val ready = free && state.connected && !plan.awaitingHeight && plan.target != null &&
+        state.source.phase != SourcePhase.OPENING && state.source.phase != SourcePhase.FAILED
     Row(Modifier.fillMaxWidth().heightIn(min = 100.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         OutlinedButton(onClick = undo, enabled = free && plan.canUndo && !plan.retaking, modifier = Modifier.width(104.dp).heightIn(min = 56.dp).testTag("scan-undo")) {
             Icon(Icons.AutoMirrored.Filled.Undo, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Undo")

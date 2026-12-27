@@ -6,6 +6,9 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.os.SystemClock
+import android.view.Surface
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -67,7 +70,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.google.ar.core.ArCoreApk
 import com.nozzleitall.companion.LocalNia
 import com.nozzleitall.companion.Muted
 import com.nozzleitall.companion.NiaCard
@@ -75,7 +77,7 @@ import com.nozzleitall.companion.NiaTabs
 import com.nozzleitall.companion.Numeric
 import com.nozzleitall.companion.addressRefusal
 import java.util.Locale
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 
 private fun activityOf(context: Context): Activity? = when (context) { is Activity -> context; is ContextWrapper -> activityOf(context.baseContext); else -> null }
@@ -83,10 +85,9 @@ private fun f(value: Double, places: Int = 1) = String.format(Locale.US, "%.${pl
 
 private enum class Sheet { NONE, SETTINGS, STEPS }
 
-private const val ARCORE_NOTICE = "This application runs on Google Play Services for AR (ARCore), which is provided by Google and governed by the Google Privacy Policy."
-
 /**
- * The developer's Scan probe: pictures of an object for a desktop receiver, taken on a turntable or in a walk around it.
+ * The developer's Scan probe: pictures of an object for a desktop receiver, taken on a turntable (the phone's own camera)
+ * or in a walk around it (ARCore).
  * The page does not scroll as a whole, and Start, Finish or Stop stay at the bottom in every state.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -95,52 +96,77 @@ fun ScanProbeScreen(back: () -> Unit) {
     val context = LocalContext.current
     val app = context.applicationContext
     val log = remember { ScanLog(app.filesDir) }
-    val probe = remember { ArProbeSession(app, log) }
-    val state by probe.states.collectAsState()
     val prefs = remember { app.getSharedPreferences("scanprobe", Context.MODE_PRIVATE) }
-
     var settings by remember { mutableStateOf(ScanSettings.load(prefs)) }
     val change = { next: ScanSettings -> settings = next; next.save(prefs) }
-    var availability by remember { mutableStateOf("checking") }
     var problem by remember { mutableStateOf<String?>(null) }
     var sheet by rememberSaveable { mutableStateOf(Sheet.NONE) }
     var leaving by rememberSaveable { mutableStateOf(false) }
+    fun allowed() = context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+    var granted by remember { mutableStateOf(allowed()) }
 
-    fun openSession() {
-        val activity = activityOf(context) ?: return
-        try {
-            problem = null
-            if (ArCoreApk.getInstance().requestInstall(activity, true) == ArCoreApk.InstallStatus.INSTALL_REQUESTED)
-                problem = "Google Play Services for AR is being installed or updated. Tap the button again afterwards."
-            else probe.open()
-        } catch (e: Exception) { problem = "ARCore could not be used: ${e.javaClass.simpleName}" }
-        problem?.let { log.write("problem", JSONObject().put("words", it)) }
+    val owner = LocalLifecycleOwner.current
+    val view = LocalView.current
+    // The Turntable session has a thread of its own. Its camera is bound to this page's lifecycle and opens at Start.
+    val thread = remember(owner) { SessionThread("scanprobe-turntable") }
+    val turntableSession = remember(owner) {
+        TurntableSession(CameraXFrameSource(app, owner) { view.display?.rotation ?: Surface.ROTATION_0 }, log,
+            { host, port, reply -> ScanStream(host, port, log, STILL_MESSAGE_LIMIT, reply) }, thread::post, SystemClock::elapsedRealtime,
+            android.os.Build.MODEL, { p -> Bitmap.createBitmap(p.pixels, p.width, p.height, Bitmap.Config.ARGB_8888) })
     }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) openSession() else problem = "The camera was not allowed. It can be allowed in the phone's settings for this app."
+    // ARCore: only while Continuous is chosen.
+    var continuous by remember { mutableStateOf<ContinuousController?>(null) }
+
+    val turntableState by turntableSession.states.collectAsState()
+    val idle = remember { MutableStateFlow(ProbeState(mode = ScanMode.CONTINUOUS)) }
+    val continuousState by (continuous?.session?.states ?: idle).collectAsState()
+    val turntable = when { turntableState.running -> true; continuousState.running -> false; else -> settings.mode == ScanMode.TURNTABLE }
+    val state = if (turntable) turntableState else continuousState
+
+    fun openContinuous() { activityOf(context)?.let { continuous?.open(it) } }
+    fun useCamera() { if (turntable) turntableSession.prepare() else openContinuous() }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { now ->
+        granted = now
+        if (now) { problem = null; useCamera() } else problem = "The camera was not allowed. It can be allowed in the phone's settings for this app."
     }
 
-    LaunchedEffect(Unit) {
-        val apk = ArCoreApk.getInstance()
-        var a = apk.checkAvailability(app)
-        repeat(50) { if (a.isTransient) { delay(200); a = apk.checkAvailability(app) } }
-        availability = a.name
-        log.write("availability", JSONObject().put("arcore", a.name).put("phone", android.os.Build.MODEL).put("android", android.os.Build.VERSION.RELEASE))
-        // Nothing has to be asked for: the camera's configurations are read at once. Nothing is sent before Start.
-        if (a == ArCoreApk.Availability.SUPPORTED_INSTALLED && context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) openSession()
+    LaunchedEffect(settings.mode) {
+        problem = null
+        if (settings.mode == ScanMode.TURNTABLE) {
+            continuous?.close(); continuous = null
+            log.write("phone", JSONObject().put("phone", android.os.Build.MODEL).put("android", android.os.Build.VERSION.RELEASE))
+        } else {
+            val made = continuous ?: ContinuousController(app, log).also { continuous = it }
+            made.check()
+        }
+    }
+    // What the camera offers is read at once when it is already allowed. Nothing is sent before Start.
+    LaunchedEffect(turntableSession, settings.mode, granted, continuous?.availability) {
+        if (granted && settings.mode == ScanMode.TURNTABLE) turntableSession.prepare()
+        else if (granted && continuous?.installed == true) openContinuous()
     }
 
-    SideEffect { probe.settings = settings.live() }
+    SideEffect {
+        turntableSession.settings = settings.live()
+        continuous?.session?.settings = settings.live()
+    }
+
+    fun endAll(reason: String) { turntableSession.end(reason); continuous?.session?.end(reason) }
 
     // The camera runs only while this page is on screen.
-    val owner = LocalLifecycleOwner.current
-    DisposableEffect(probe, owner) {
-        val watch = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) probe.end("left-app") }
+    DisposableEffect(turntableSession, owner) {
+        thread.every(50) { turntableSession.tick() }
+        val watch = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) endAll("left-app")
+            // The permission may have been given in the phone's settings meanwhile.
+            if (event == Lifecycle.Event.ON_RESUME) granted = allowed()
+        }
         owner.lifecycle.addObserver(watch)
-        onDispose { owner.lifecycle.removeObserver(watch); probe.close() }
+        // The session's close is posted before the thread is shut down, so it still runs.
+        onDispose { owner.lifecycle.removeObserver(watch); turntableSession.close(); thread.shutdown() }
     }
+    DisposableEffect(Unit) { onDispose { continuous?.close() } }
     // While it runs the screen stays on and does not turn: a turn would rebuild the page and end the run.
-    val view = LocalView.current
     val running = state.running
     DisposableEffect(running) {
         val activity = activityOf(context)
@@ -153,7 +179,7 @@ fun ScanProbeScreen(back: () -> Unit) {
     }
 
     val plan = state.plan
-    val turntable = (if (running) state.mode else settings.mode) == ScanMode.TURNTABLE
+    val available = if (turntable) state.source.resolutions.isNotEmpty() else state.configs.isNotEmpty()
 
     fun leave() {
         when {
@@ -174,8 +200,12 @@ fun ScanProbeScreen(back: () -> Unit) {
         problem?.let { log.write("problem", JSONObject().put("words", it)); sheet = Sheet.SETTINGS }
         if (problem == null && at != null) {
             sheet = Sheet.NONE
-            val config = state.configs.indexOfFirst { it.id == settings.configId }.coerceAtLeast(0)
-            probe.start(config, settings.depth, settings.autofocus, at.first, at.second, settings.mode, settings.marks, settings.heights)
+            if (!allowed()) { granted = false; ask.launch(Manifest.permission.CAMERA) }
+            else if (turntable) turntableSession.start(TurntableStart(at.first, at.second, settings.marks, settings.heights, settings.resolutionId, settings.lockFocus, settings.stillJpegQuality))
+            else {
+                val config = state.configs.indexOfFirst { it.id == settings.configId }.coerceAtLeast(0)
+                continuous?.session?.start(config, settings.depth, settings.autofocus, at.first, at.second)
+            }
         }
     }
 
@@ -188,7 +218,7 @@ fun ScanProbeScreen(back: () -> Unit) {
     val there = if (turntable) plan?.confirmed ?: 0 else state.stored - state.discardedThere
     val here = if (turntable) plan?.taken ?: 0 else state.sent
     val status = when {
-        !running && state.configs.isEmpty() -> "Camera not opened"
+        !running && !available -> "Camera not opened"
         !running -> "Ready · not connected"
         state.lost -> "$modeWords · receiver lost"
         state.checking -> "Check · session still open"
@@ -202,7 +232,7 @@ fun ScanProbeScreen(back: () -> Unit) {
     Scaffold(
         modifier = Modifier.focusRequester(focus).onKeyEvent { event ->
             if (volume && (event.key == Key.VolumeUp || event.key == Key.VolumeDown)) {
-                if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) probe.capture()
+                if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) turntableSession.capture()
                 true
             } else false
         }.focusable(),
@@ -227,11 +257,11 @@ fun ScanProbeScreen(back: () -> Unit) {
             Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp)) {
                 val size = Modifier.fillMaxWidth().heightIn(min = 56.dp)
                 when {
-                    !running -> Button(onClick = ::start, enabled = state.configs.isNotEmpty(), modifier = size.testTag("scan-start")) { Text("Start") }
-                    state.lost -> Button(onClick = { probe.end("receiver-lost") }, modifier = size.testTag("scan-stop")) { Text("End session") }
-                    state.checking -> Button(onClick = { probe.end("done") }, modifier = size.testTag("scan-done")) { Text("Done, end session") }
-                    turntable -> OutlinedButton(onClick = { sheet = Sheet.NONE; probe.finishCheck() }, enabled = !state.capturing, modifier = size.testTag("scan-finish")) { Text("Finish") }
-                    else -> Button(onClick = { probe.end("done") }, modifier = size.testTag("scan-stop")) { Text("Stop") }
+                    !running -> Button(onClick = ::start, enabled = available, modifier = size.testTag("scan-start")) { Text("Start") }
+                    state.lost -> Button(onClick = { endAll("receiver-lost") }, modifier = size.testTag("scan-stop")) { Text("End session") }
+                    state.checking -> Button(onClick = { endAll("done") }, modifier = size.testTag("scan-done")) { Text("Done, end session") }
+                    turntable -> OutlinedButton(onClick = { sheet = Sheet.NONE; turntableSession.finishCheck() }, enabled = !state.capturing, modifier = size.testTag("scan-finish")) { Text("Finish") }
+                    else -> Button(onClick = { endAll("done") }, modifier = size.testTag("scan-stop")) { Text("Stop") }
                 }
             }
         },
@@ -241,19 +271,27 @@ fun ScanProbeScreen(back: () -> Unit) {
             when {
                 !running -> Column(body.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     NiaTabs(listOf("Turntable", "Continuous"), settings.mode.ordinal, { change(settings.copy(mode = ScanMode.entries[it])) })
-                    (problem ?: state.problem)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    if (state.configs.isEmpty()) NiaCard(label = "Camera") {
+                    (problem ?: continuous?.problem?.takeIf { !turntable } ?: state.problem)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    val cameraProblem = state.source.problem
+                    if (turntable && cameraProblem != null) NiaCard(Modifier.testTag("scan-camera-problem"), label = "Camera") {
+                        Text(cameraProblem, color = MaterialTheme.colorScheme.error)
+                        Button(onClick = turntableSession::prepare, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("scan-retry")) { Text("Try again") }
+                    }
+                    val availability = continuous?.availability ?: "checking"
+                    if (!granted || (!turntable && !available)) NiaCard(label = "Camera") {
                         Text("The probe needs the camera to take pictures of the object. Pictures go only to the receiver you type in Settings, without encryption, " +
                             "so use your own network. Nothing is sent until you press Start.")
-                        Text("ARCore: $availability", Modifier.testTag("scan-availability"))
-                        val outdated = availability == "SUPPORTED_NOT_INSTALLED" || availability == "SUPPORTED_APK_TOO_OLD"
-                        if (outdated) Text("Google Play Services for AR is missing or out of date. The button offers Google's install screen.")
-                        if (availability.startsWith("UNSUPPORTED")) Text("The probe cannot run on this phone.", color = MaterialTheme.colorScheme.error)
-                        Button(onClick = {
-                            if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) openSession() else ask.launch(Manifest.permission.CAMERA)
-                        }, enabled = !availability.startsWith("UNSUPPORTED"), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("scan-open")) { Text(if (outdated) "Allow the camera and install it" else "Allow the camera") }
+                        var button = "Allow the camera"
+                        if (!turntable) {
+                            Text("ARCore: $availability", Modifier.testTag("scan-availability"))
+                            val outdated = availability == "SUPPORTED_NOT_INSTALLED" || availability == "SUPPORTED_APK_TOO_OLD"
+                            if (outdated) { Text("Google Play Services for AR is missing or out of date. The button offers Google's install screen."); button = "Allow the camera and install it" }
+                            if (availability.startsWith("UNSUPPORTED")) Text("Continuous mode cannot run on this phone.", color = MaterialTheme.colorScheme.error)
+                        }
+                        Button(onClick = { if (allowed()) { granted = true; useCamera() } else ask.launch(Manifest.permission.CAMERA) },
+                            enabled = turntable || !availability.startsWith("UNSUPPORTED"), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("scan-open")) { Text(button) }
                     } else {
-                        if (settings.mode == ScanMode.TURNTABLE) NiaCard(label = "Set up") {
+                        if (turntable) NiaCard(label = "Set up") {
                             listOf("Print the 50 mm scale marker and put it flat under the object. Check one square with calipers.",
                                 "The paper with numbered marks turns together with the object and the marker.",
                                 "Phone on a fixed stand, $CAPTURE_DISTANCE away, whole object in view.",
@@ -268,20 +306,23 @@ fun ScanProbeScreen(back: () -> Unit) {
                         }
                         NiaCard(onClick = { sheet = Sheet.SETTINGS }) {
                             Text("Receiver: " + settings.receiver.ifBlank { "not typed yet" }, fontFamily = Numeric)
-                            if (settings.mode == ScanMode.TURNTABLE) Text("Plan: ${settings.marks} marks × ${settings.heights} heights = ${settings.marks * settings.heights}", fontFamily = Numeric)
+                            if (turntable) {
+                                Text("Plan: ${settings.marks} marks × ${settings.heights} heights = ${settings.marks * settings.heights}", fontFamily = Numeric)
+                                chooseResolution(state.source.resolutions, settings.resolutionId)?.let { Text("Still: " + resolutionLabel(it), fontFamily = Numeric) }
+                            }
                         }
                     }
-                    Muted(ARCORE_NOTICE)
+                    if (!turntable) Muted(ARCORE_NOTICE)
                 }
-                turntable && state.checking -> CheckScreen(state, settings.warnRatio, probe::retake, probe::resumeCapture, body)
+                turntable && state.checking -> CheckScreen(state, settings.warnRatio, turntableSession::retake, turntableSession::resumeCapture, body)
                 turntable && plan != null -> Column(body, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     TurntableInfo(plan, settings.warnRatio) { if (!state.lost && !state.capturing) sheet = Sheet.STEPS }
                     Viewfinder(state, guide = true, settings.warnRatio, Modifier.weight(1f)) {
-                        if (state.lost) LostCard(state) else if (plan.awaitingHeight && !state.capturing) RaisePhoneCard(plan, probe::confirmHeight)
+                        if (state.lost) LostCard(state) else if (plan.awaitingHeight && !state.capturing) RaisePhoneCard(plan, turntableSession::confirmHeight)
                     }
                     val (words, warn) = turntableMessage(state, settings.warnRatio)
                     MessageLine(words, warn)
-                    CaptureRow(state, probe::undo, probe::capture, probe::skip, probe::cancelRetake)
+                    CaptureRow(state, turntableSession::undo, turntableSession::capture, turntableSession::skip, turntableSession::cancelRetake)
                 }
                 else -> Column(body, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     NiaCard {
@@ -295,22 +336,27 @@ fun ScanProbeScreen(back: () -> Unit) {
                     Viewfinder(state, guide = false, settings.warnRatio, Modifier.weight(1f)) { if (state.lost) LostCard(state) }
                     MessageLine(if (state.lost) "Nothing more is sent." else "Orbit slowly. Frames are taken by movement.", state.lost)
                     Row(Modifier.fillMaxWidth().heightIn(min = 64.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(onClick = probe::markStart, enabled = state.pose != null, modifier = Modifier.weight(1f).heightIn(min = 56.dp).testTag("scan-mark-start")) { Text("Mark start") }
-                        OutlinedButton(onClick = probe::markEnd, enabled = state.pose != null && state.loopRunning, modifier = Modifier.weight(1f).heightIn(min = 56.dp).testTag("scan-mark-end")) { Text("Mark end") }
+                        OutlinedButton(onClick = { continuous?.session?.markStart() }, enabled = state.pose != null, modifier = Modifier.weight(1f).heightIn(min = 56.dp).testTag("scan-mark-start")) { Text("Mark start") }
+                        OutlinedButton(onClick = { continuous?.session?.markEnd() }, enabled = state.pose != null && state.loopRunning, modifier = Modifier.weight(1f).heightIn(min = 56.dp).testTag("scan-mark-end")) { Text("Mark end") }
                     }
                 }
             }
             when (sheet) {
                 Sheet.NONE -> Unit
                 Sheet.SETTINGS -> BottomSheet("Settings", "Done", { sheet = Sheet.NONE }) {
-                    SettingsContent(settings, change, state.configs, locked = running) {
-                        Line("ARCore: $availability\nDepth, automatic: ${yesNo(state.depthAutomatic)}; raw depth only: ${yesNo(state.depthRawOnly)}\nLog: ${log.file.name}")
-                        if (running) Readouts(state)
-                        Muted(ARCORE_NOTICE)
+                    SettingsContent(settings, change, state.configs, state.source.resolutions, locked = running) {
+                        if (turntable) {
+                            Line("Camera ${state.source.cameraId.ifBlank { "not read yet" }} through CameraX, ${state.source.phase.name.lowercase()}\nLog: ${log.file.name}")
+                            if (running) TurntableReadouts(state)
+                        } else {
+                            Line("ARCore: ${continuous?.availability ?: "checking"}\nDepth, automatic: ${yesNo(state.depthAutomatic)}; raw depth only: ${yesNo(state.depthRawOnly)}\nLog: ${log.file.name}")
+                            if (running) Readouts(state)
+                            Muted(ARCORE_NOTICE)
+                        }
                     }
                 }
                 Sheet.STEPS -> if (plan != null) BottomSheet("Capture a step again", "Close", { sheet = Sheet.NONE }) {
-                    StepsContent(plan, settings.warnRatio) { height, step -> probe.retake(height, step); sheet = Sheet.NONE }
+                    StepsContent(plan, settings.warnRatio) { height, step -> turntableSession.retake(height, step); sheet = Sheet.NONE }
                 }
             }
         }
@@ -326,9 +372,9 @@ fun ScanProbeScreen(back: () -> Unit) {
         },
         confirmButton = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { leaving = false; if (state.checking && !state.lost) probe.resumeCapture() }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("scan-keep")) { Text("Keep capturing") }
-                if (turntable) OutlinedButton(onClick = { leaving = false; probe.finishCheck() }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("scan-check-first")) { Text("Check the record first") }
-                OutlinedButton(onClick = { leaving = false; probe.end("left"); back() }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("scan-leave")) {
+                Button(onClick = { leaving = false; if (state.checking && !state.lost) turntableSession.resumeCapture() }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("scan-keep")) { Text("Keep capturing") }
+                if (turntable) OutlinedButton(onClick = { leaving = false; turntableSession.finishCheck() }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("scan-check-first")) { Text("Check the record first") }
+                OutlinedButton(onClick = { leaving = false; endAll("left"); back() }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("scan-leave")) {
                     Text("Leave now", color = MaterialTheme.colorScheme.error)
                 }
             }
@@ -352,9 +398,16 @@ private fun Readouts(state: ProbeState) {
     Line("Sent ${state.sent} (${f(state.sentPerSecond)} per second, ${f(state.mbit, 2)} Mbit/s), dropped ${state.dropped}, with depth ${state.depthSent}")
     Line("Queued ${state.queuedKb} kB, receiver ${state.stream}")
     Line("Sharpness ${f(state.sharpness, 0)}, preview ${f(state.previewMs)} ms")
-    Line("Images tracking ${state.imagesTracking}, not tracking ${state.imagesNotTracking}, failures not tracking ${state.failuresNotTracking}")
     state.pose?.let { p -> Line("x ${f(p.tx, 3)}  y ${f(p.ty, 3)}  z ${f(p.tz, 3)} m\nq ${f(p.qx, 3)} ${f(p.qy, 3)} ${f(p.qz, 3)} ${f(p.qw, 3)}") }
     state.intrinsics?.let { i -> Line("fx ${f(i.fx.toDouble())} fy ${f(i.fy.toDouble())} cx ${f(i.cx.toDouble())} cy ${f(i.cy.toDouble())}\nimage ${i.width}x${i.height}") }
+}
+
+@Composable
+private fun TurntableReadouts(state: ProbeState) {
+    Line("Sent ${state.sent}, queued ${state.queuedKb} kB, receiver ${state.stream}")
+    Line("Preview sharpness ${f(state.sharpness, 0)}, preview ${f(state.previewMs)} ms")
+    if (state.source.lock.isNotEmpty()) Line(state.source.lock.replaceFirstChar { it.uppercase() })
+    state.intrinsics?.let { i -> Line("Last still ${i.width}x${i.height}, intrinsics from ${state.intrinsicsSource} (not verified):\nfx ${f(i.fx.toDouble())} fy ${f(i.fy.toDouble())} cx ${f(i.cx.toDouble())} cy ${f(i.cy.toDouble())}") }
 }
 
 @Composable

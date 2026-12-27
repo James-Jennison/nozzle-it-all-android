@@ -7,14 +7,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 // Turntable capture: the object turns by numbered marks in front of a still phone, at two or three heights. Nothing here
-// needs Android or ARCore, so that the JVM tests run it.
+// needs Android or a camera, so that the JVM tests run it.
 
 const val CAPTURE_DISTANCE = "30-40 cm"
 
-/** From the due time of a still, how long each new camera frame is tried for a sharper picture. */
-const val STILL_WINDOW_MS = 300L
-/** With no camera image at all by this long after the due time, the step stays open. */
-const val STILL_TIMEOUT_MS = 2000L
 /** A frame the computer has not confirmed by this long is pointed out. */
 const val CONFIRM_LATE_MS = 5000L
 
@@ -154,31 +150,6 @@ class TurntablePlan(val marks: Int, val heights: Int) {
                 .put("sharpness", it.sharpness).put("confirmed", it.seq != null && it.seq in acked)
         }))
         .put("discarded", JSONArray(dropped))
-}
-
-/** What is said when a still ends with no picture: the camera gave none, or none of them could be prepared. */
-fun stillFailure(images: Int, errors: Set<String>, tracking: String): String =
-    if (images == 0) "No camera image from ARCore (tracking $tracking)"
-    else "The picture could not be prepared" + (if (errors.isEmpty()) "" else " (${errors.joinToString()})") + ". The step stays open."
-
-/** The choice of a still among the camera frames around the press: the sharpest within the window. */
-class StillWindow(val dueMs: Long) {
-    enum class Decision { WAIT, TAKE, FAIL }
-    private var best = -1.0
-
-    fun isOpen(nowMs: Long): Boolean = nowMs >= dueMs
-
-    /**
-     * The result of [make] when this picture is the sharpest so far, and so the one to keep; else null. The score counts
-     * only once [make] has returned: a picture that could not be copied is not the best.
-     */
-    fun <T : Any> offer(score: Double, make: () -> T): T? = if (score > best) make().also { best = score } else null
-
-    fun decide(nowMs: Long): Decision = when {
-        best >= 0 && nowMs >= dueMs + STILL_WINDOW_MS -> Decision.TAKE
-        best < 0 && nowMs >= dueMs + STILL_TIMEOUT_MS -> Decision.FAIL
-        else -> Decision.WAIT
-    }
 }
 
 /** A text message of the receiver. [stored] counts every frame it wrote, [discarded] those it moved aside since. */

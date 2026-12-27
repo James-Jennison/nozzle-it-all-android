@@ -4,7 +4,6 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -150,39 +149,6 @@ class TurntableCoreTest {
         assertEquals(Reply.Finished(9, 0), parseReply("""{"type":"finished","stored":9}"""))
         for (junk in listOf("", "junk", "[]", "{}", """{"type":"ack","stored":1}""", """{"type":"ack","seq":"x","stored":1}""", """{"type":"other","stored":1}""", """{"type":"finished"}"""))
             assertNull(junk, parseReply(junk))
-    }
-
-    @Test fun aStillIsTheSharpestOfItsWindow() {
-        val window = StillWindow(1000)
-        assertFalse(window.isOpen(999)); assertTrue(window.isOpen(1000))
-        assertEquals(StillWindow.Decision.WAIT, window.decide(1000))
-        assertEquals("a", window.offer(5.0) { "a" }); assertNull(window.offer(4.0) { "b" }); assertEquals("c", window.offer(6.0) { "c" })
-        assertEquals(StillWindow.Decision.WAIT, window.decide(1299))
-        assertEquals(StillWindow.Decision.TAKE, window.decide(1300))
-    }
-
-    @Test fun aStillWithoutAnImageFailsAfterTwoSeconds() {
-        val window = StillWindow(1000)
-        assertEquals(StillWindow.Decision.WAIT, window.decide(2999))
-        assertEquals(StillWindow.Decision.FAIL, window.decide(3000))
-        // An image that comes late, but in time, is taken at once; a featureless one (sharpness 0) counts too.
-        assertEquals("late", window.offer(0.0) { "late" })
-        assertEquals(StillWindow.Decision.TAKE, window.decide(2500))
-    }
-
-    @Test fun aPictureThatCouldNotBeCopiedIsNotTheBest() {
-        val window = StillWindow(1000)
-        assertThrows(IllegalStateException::class.java) { window.offer<String>(9.0) { error("copy failed") } }
-        assertEquals("no best yet, so the still fails and is not taken empty", StillWindow.Decision.FAIL, window.decide(3000))
-        assertEquals("a softer picture is still wanted", "softer", window.offer(5.0) { "softer" })
-        assertThrows(IllegalStateException::class.java) { window.offer<String>(8.0) { error("copy failed") } }
-        assertEquals("the failed score did not raise the bar", "between", window.offer(6.0) { "between" })
-    }
-
-    @Test fun aStillWithoutAPictureSaysWhy() {
-        assertEquals("No camera image from ARCore (tracking PAUSED (NONE))", stillFailure(0, setOf("X"), "PAUSED (NONE)"))
-        assertEquals("The picture could not be prepared (IllegalStateException). The step stays open.", stillFailure(2, setOf("IllegalStateException"), "TRACKING"))
-        assertEquals("The picture could not be prepared. The step stays open.", stillFailure(1, emptySet(), "TRACKING"))
     }
 
     @Test fun thePreviewFitsBothBounds() {

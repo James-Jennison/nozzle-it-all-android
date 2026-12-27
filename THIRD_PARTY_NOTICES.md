@@ -273,3 +273,12 @@ the same later phase as slicing since it's a model-import source feeding it
 rather than standalone. Entries are added here, alongside their own upstream
 licenses, as each is actually incorporated — not in advance of the code
 landing.
+
+## CameraX (companion test builds only, for now)
+
+The phone companion's debug builds include `androidx.camera:camera-core`, `camera-camera2` and `camera-lifecycle` 1.7.0
+(The Android Open Source Project) for the Turntable capture of the developer's Scan probe (`companion/src/debug`). Their
+published POMs name the Apache License 2.0; `camera-core`'s also names BSD-3-Clause for the libyuv code it includes.
+They are debug-source-set dependencies for now: release builds do not include them. With them come, in debug builds,
+`camera-camera2-pipe`, `camera-common` and `featurecombinationquery` 1.7.0 and the AndroidX, Dagger, Jakarta Inject,
+AutoValue annotation and atomicfu libraries they depend on, whose POMs (or parent POMs) name the Apache License 2.0.
