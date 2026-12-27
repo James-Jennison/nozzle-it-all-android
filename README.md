@@ -74,8 +74,8 @@ ANDROID_SERIAL=<device-id> ./gradlew connectedDebugAndroidTest
 The slicing engine is [nozzle-engine](https://github.com/James-Jennison/nozzle-engine), pinned by commit in
 [`engine/fork/ENGINE_PIN.json`](engine/fork/ENGINE_PIN.json); its Android dependency archives are pinned in
 [`engine/fork/android/DEPENDENCIES.json`](engine/fork/android/DEPENDENCIES.json). A checkout without the prepared engine can run
-the JVM checks but cannot build the native `slic3rengine` target. CI uses a provisioned self-hosted
-runner for the full native build; real-device suites run separately on AWS Device Farm.
+the JVM checks but cannot build the native `slic3rengine` target. CI does the full
+native build on GitHub's own machines; real-device suites run separately on AWS Device Farm.
 
 ## Project documentation
 

@@ -1,0 +1,38 @@
+name: Android build set-up
+description: Java, the Android tools, the prebuilt engine dependencies and the pinned slicing engine, on a GitHub machine.
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v5
+      with: { distribution: temurin, java-version: "21" }
+
+    - name: Android tools
+      shell: bash
+      run: |
+        yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;29.0.14206865" "cmake;3.22.1" "platforms;android-36" > "$RUNNER_TEMP/sdk.log" 2>&1 || { tail -20 "$RUNNER_TEMP/sdk.log"; exit 1; }
+        command -v m4 ninja || sudo apt-get install -y m4 ninja-build
+
+    # Libraries cross-compiled with NDK 27.1 (engine/fork/android/DEPENDENCIES.json lists their sources). The release is a
+    # pre-release that only this build uses; do not delete it.
+    - name: Prebuilt engine dependencies
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        DEPS_TAG: android-deps-trial-1
+        DEPS_SHA256: 77d175cc8466a510bf1c47a34ab24d34f722d4022514c2195de41f5c529bdc1d
+      run: |
+        gh release download "$DEPS_TAG" -R "$GITHUB_REPOSITORY" -p nozzle-android-deps.tar.gz -D "$RUNNER_TEMP"
+        echo "$DEPS_SHA256  $RUNNER_TEMP/nozzle-android-deps.tar.gz" | sha256sum -c -
+        mkdir -p "$RUNNER_TEMP/android-deps"
+        tar -xzf "$RUNNER_TEMP/nozzle-android-deps.tar.gz" -C "$RUNNER_TEMP/android-deps"
+        rm "$RUNNER_TEMP/nozzle-android-deps.tar.gz"
+        cd "$RUNNER_TEMP/android-deps" && grep -lIr /opt/nozzle-android-deps . | xargs sed -i "s#/opt/nozzle-android-deps#$PWD#g"
+
+    # The engine is nozzle-engine at the pinned commit (engine/fork/ENGINE_PIN.json, docs/upstream/PROVENANCE.md P-0020,
+    # P-0021). That commit has to be on GitHub: push it to nozzle-engine before pushing a new pin here.
+    - name: Prepare slicing engine (pinned)
+      shell: bash
+      run: |
+        root="$(engine/fork/android/ci_engine_root.sh "$RUNNER_TEMP/engine" "$RUNNER_TEMP/android-deps")"
+        echo "ORCASLICER_ENGINE_ROOT=${root##*$'\n'}" >> "$GITHUB_ENV"
