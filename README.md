@@ -75,7 +75,7 @@ The slicing engine is [nozzle-engine](https://github.com/James-Jennison/nozzle-e
 [`engine/fork/ENGINE_PIN.json`](engine/fork/ENGINE_PIN.json); its Android dependency archives are pinned in
 [`engine/fork/android/DEPENDENCIES.json`](engine/fork/android/DEPENDENCIES.json). A checkout without the prepared engine can run
 the JVM checks but cannot build the native `slic3rengine` target. CI does the full
-native build on GitHub's own machines; real-device suites run separately on AWS Device Farm.
+native build on GitHub's own machines.
 
 ## Project documentation
 
