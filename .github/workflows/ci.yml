@@ -2,9 +2,10 @@ name: CI
 
 # Phase 0 (Consumer Slicer Plan §16): the app's own JVM/Kotlin gate (lint, unit tests, an
 # assembled debug build) plus the real native slicing-engine build (nozzle-engine,
-# engine/fork/android/ci_engine_root.sh, over the runner's prebuilt NDK dependency prefix). Runs on a self-hosted runner
-# (gthost-build01) with that dependency pre-provisioned, per the owner's decision (§22 open
-# question 5) - a hosted GitHub runner cannot build this target at all.
+# engine/fork/android/ci_engine_root.sh, over the prebuilt NDK dependency prefix). Runs on GitHub's own standard
+# machines since 2026-12-27 (owner's decision; before that on the self-hosted gthost-build01). The dependency prefix comes
+# from this repository's own releases, checked by hash (.github/actions/android-engine). Only the device-farm job still
+# names the self-hosted runner, which is switched off: switch it on before starting that one.
 #
 # The AWS Device Farm instrumented-test stage (owner-confirmed access, real device/OS
 # fragmentation coverage this app has never had) runs against the real "Nozzle It All" Device
@@ -18,7 +19,7 @@ name: CI
 # real money after it) on intermediate work, not just the checkpoints that matter. Trigger it
 # explicitly (`gh workflow run ci.yml`, or the Actions tab's "Run workflow" button) when you
 # actually want real-device coverage. build-and-test still runs on every push - it costs nothing
-# beyond this self-hosted runner's own time.
+# (a public repository's jobs on GitHub's machines are free).
 #
 # Also uses `ci-small-pool` (3 devices: a recent Pixel, a recent Galaxy, a Pixel Tablet - real
 # device ARNs, not placeholders), not the curated "Top Devices" pool (5 devices) the first runs
@@ -28,10 +29,10 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, line/companion]
     tags: ['v*']
   pull_request:
-    branches: [main]
+    branches: [main, line/companion]
   workflow_dispatch:
     inputs:
       device_pool_arn:
@@ -53,31 +54,28 @@ on:
 
 jobs:
   build-and-test:
-    # A self-hosted runner executes whatever the branch contains, so a pull request from a fork must never run here.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, linux, x64, android-native]
-    timeout-minutes: 60
-    env:
-      ANDROID_DEPS_PREFIX: /home/jjennison/orcaslicer-android-engine-2.5/deps/install/arm64-v8a
-      NOZZLE_ENGINE_CACHE: /home/jjennison/nozzle-engine-ci
-      ANDROID_HOME: /opt/android-sdk
-      ANDROID_SDK_ROOT: /opt/android-sdk
+    # Uses no secrets, so a pull request from a fork may run here: the machine is GitHub's and is thrown away afterwards.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
-
-      # The engine is nozzle-engine at the pinned commit (engine/fork/ENGINE_PIN.json, docs/upstream/PROVENANCE.md P-0020,
-      # P-0021), fetched and prepared in a cache that survives runs.
-      - name: Prepare slicing engine (pinned)
-        run: |
-          root="$(engine/fork/android/ci_engine_root.sh "$NOZZLE_ENGINE_CACHE" "$ANDROID_DEPS_PREFIX")"
-          echo "ORCASLICER_ENGINE_ROOT=${root##*$'\n'}" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/android-engine
 
       - name: Unit tests + lint
         run: ./gradlew testDebugUnitTest lintDebug :domain:check :transport:check :test-grid:check :printer-api:check :adapter-elegoo:check :project-format:check :environment-core:check --no-daemon
 
       - name: Assemble debug (native build, arm64-v8a)
         # -PdeviceFarmTests leaves out the LAN/printer-only tests: Device Farm rejects (at re-signing) a test package with too much code.
-        run: ./gradlew assembleDebug assembleDebugAndroidTest --no-daemon -PdeviceFarmTests
+        # The engine takes most of the time and Gradle prints nothing meanwhile, so a count is printed every minute.
+        run: |
+          ( while sleep 60; do
+              n=$(find app/.cxx -name build.ninja 2>/dev/null | head -1); [ -n "$n" ] || continue
+              echo "engine files done: $(find app/.cxx -name '*.o' | wc -l) of about $(grep -cE '^build .*\.o: ' "$n")"
+            done ) & counter=$!
+          code=0; ./gradlew assembleDebug assembleDebugAndroidTest --no-daemon -PdeviceFarmTests || code=$?
+          kill $counter; exit $code
 
       - name: Upload lint/test reports
         if: always()
@@ -226,30 +224,21 @@ jobs:
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build-and-test
-    runs-on: [self-hosted, linux, x64, android-native]
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
       contents: write
       id-token: write
       attestations: write
-    env:
-      ANDROID_DEPS_PREFIX: /home/jjennison/orcaslicer-android-engine-2.5/deps/install/arm64-v8a
-      NOZZLE_ENGINE_CACHE: /home/jjennison/nozzle-engine-ci
-      ANDROID_HOME: /opt/android-sdk
-      ANDROID_SDK_ROOT: /opt/android-sdk
-      NOZZLE_KEYSTORE_B64: ${{ secrets.NOZZLE_KEYSTORE_B64 }}
-      NOZZLE_KEYSTORE_PASSWORD: ${{ secrets.NOZZLE_KEYSTORE_PASSWORD }}
-      NOZZLE_KEY_ALIAS: ${{ secrets.NOZZLE_KEY_ALIAS }}
-      NOZZLE_KEY_PASSWORD: ${{ secrets.NOZZLE_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0   # versionCode is 1000 + the commit count, so it only ever goes up
-      - name: Prepare slicing engine (pinned)
-        run: |
-          root="$(engine/fork/android/ci_engine_root.sh "$NOZZLE_ENGINE_CACHE" "$ANDROID_DEPS_PREFIX")"
-          echo "ORCASLICER_ENGINE_ROOT=${root##*$'\n'}" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/android-engine
+      # The signing secrets go only to the two steps that need them.
       - name: Decode signing key (if configured)
+        env:
+          NOZZLE_KEYSTORE_B64: ${{ secrets.NOZZLE_KEYSTORE_B64 }}
         run: |
           if [ -n "${NOZZLE_KEYSTORE_B64:-}" ]; then
             echo "$NOZZLE_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
@@ -261,6 +250,10 @@ jobs:
         # Tag vX.Y.Z sets versionName X.Y.Z. Play needs versionCode to increase on every upload. It is the commit count
         # plus 1000: this repository started again from one commit, and the legacy repository's releases went up to
         # versionCode 782 (v0.1.17; no ref there had more than 826 commits), so 1000 keeps every new release above them.
+        env:
+          NOZZLE_KEYSTORE_PASSWORD: ${{ secrets.NOZZLE_KEYSTORE_PASSWORD }}
+          NOZZLE_KEY_ALIAS: ${{ secrets.NOZZLE_KEY_ALIAS }}
+          NOZZLE_KEY_PASSWORD: ${{ secrets.NOZZLE_KEY_PASSWORD }}
         run: |
           ./gradlew assembleRelease bundleRelease generateSbom --no-daemon \
             -PnozzleVersionName="${GITHUB_REF_NAME#v}" -PnozzleVersionCode="$((1000 + $(git rev-list --count HEAD)))"
