@@ -10,7 +10,8 @@ runs:
     - name: Android tools
       shell: bash
       run: |
-        yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;29.0.14206865" "cmake;3.22.1" "platforms;android-36" > "$RUNNER_TEMP/sdk.log" 2>&1 || { tail -20 "$RUNNER_TEMP/sdk.log"; exit 1; }
+        # "yes" is cut off when sdkmanager ends; that must not fail the step (this shell runs with pipefail).
+        { yes || true; } 2>/dev/null | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;29.0.14206865" "cmake;3.22.1" "platforms;android-36" > "$RUNNER_TEMP/sdk.log" 2>&1 || { tail -20 "$RUNNER_TEMP/sdk.log"; exit 1; }
         command -v m4 ninja || sudo apt-get install -y m4 ninja-build
 
     # Libraries cross-compiled with NDK 27.1 (engine/fork/android/DEPENDENCIES.json lists their sources). The release is a
