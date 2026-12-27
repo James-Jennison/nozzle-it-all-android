@@ -45,7 +45,7 @@ pins the SHA-256 of every Android dependency source archive: `python3 scripts/en
 
 ## Provenance
 The `release` job in `.github/workflows/ci.yml` (tag `v*`) builds the release APK and SBOM and attaches GitHub build-provenance
-attestations. It has not run yet: it needs a tag push and the signing secrets on the self-hosted runner.
+attestations. It runs on GitHub's own machines since 2026-12-27 and has not made a release yet: it needs a tag push.
 
 ## Smoke results (2026-09-23, Razr 2026)
 - Whole instrumented suite (238 tests) against `releaseSmoke`: all pass. Two harness details: test code calls library APIs by
