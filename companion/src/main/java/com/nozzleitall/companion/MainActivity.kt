@@ -210,27 +210,29 @@ fun CompanionApp(model: PrintersViewModel = viewModel(), toOpen: String? = null,
     var filesOf by rememberSaveable { mutableStateOf<String?>(null) }
     var controlsOf by rememberSaveable { mutableStateOf<String?>(null) }
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
+    var developer by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(toOpen) {
-        if (toOpen != null) { openId = toOpen; history = false; adding = false; filesOf = null; controlsOf = null; opened() }
+        if (toOpen != null) { openId = toOpen; developer = false; history = false; adding = false; filesOf = null; controlsOf = null; opened() }
     }
     val open = state.printers.firstOrNull { it.id == openId }
     state.notice?.let { notice ->
         AlertDialog(onDismissRequest = model::clearNotice, confirmButton = { TextButton(onClick = model::clearNotice) { Text("OK") } }, text = { Text(notice, Modifier.verticalScroll(rememberScrollState())) })
     }
     when {
+        developer -> { BackHandler { developer = false }; DeveloperScreen(back = { developer = false }) }
         history -> { BackHandler { history = false }; HistoryScreen(state.printers, back = { history = false }) }
         adding -> { BackHandler { adding = false }; AddPrinterScreen(state.printers, onDone = { adding = false }, add = model::add) }
         open != null && controlsOf == open.id -> { BackHandler { controlsOf = null }; MoreControlsScreen(open, back = { controlsOf = null }) }
         open != null && filesOf == open.id -> { BackHandler { filesOf = null }; PrinterFilesScreen(open, back = { filesOf = null }) }
         // Keyed by printer: a question left open about one printer is never carried to another that a notice opens.
         open != null -> key(open.id) { BackHandler { openId = null }; PrinterScreen(open, state.readings[open.id], state.busy[open.id], model, back = { openId = null }, remove = { model.remove(open.id); openId = null }, files = { filesOf = open.id }, more = { controlsOf = open.id }) }
-        else -> PrintersScreen(state, model, add = { adding = true }, open = { openId = it }, startNewList = model::startNewList, history = { history = true })
+        else -> PrintersScreen(state, model, add = { adding = true }, open = { openId = it }, startNewList = model::startNewList, history = { history = true }, developer = { developer = true })
     }
 }
 
 
 @Composable
-private fun PrintersScreen(state: UiState, model: PrintersViewModel, add: () -> Unit, open: (String) -> Unit, startNewList: () -> Unit, history: () -> Unit) {
+private fun PrintersScreen(state: UiState, model: PrintersViewModel, add: () -> Unit, open: (String) -> Unit, startNewList: () -> Unit, history: () -> Unit, developer: () -> Unit) {
     Page("Printers") {
         when {
             !state.loaded -> Text("Reading your saved printers.")
@@ -261,6 +263,8 @@ private fun PrintersScreen(state: UiState, model: PrintersViewModel, add: () -> 
                 NiaCard { WatchSwitch() }
             }
         }
+        // Nothing in a release build.
+        if (state.loaded) DeveloperEntry(developer)
     }
 }
 

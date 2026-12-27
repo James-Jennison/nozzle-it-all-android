@@ -254,6 +254,15 @@ their applicable GPL licenses with the GCC Runtime Library Exception. The tested
 builder's complete supplied licensing/copyright text is installed with the Linux
 package at `/usr/share/doc/nozzle-it-all/GCC-runtime-copyright` alongside this file.
 
+## ARCore SDK for Android (companion test builds only)
+
+The phone companion's debug builds include `com.google.ar:core` 1.58.0 (Google LLC) for the developer's Scan probe
+(`companion/src/debug`). Release builds do not include it. The published library is **not** under an open source licence:
+its package metadata names the ARCore Additional Terms of Service (https://developers.google.com/ar/develop/terms). The
+Apache-2.0 licence of the `google-ar/arcore-android-sdk` sample repository does not cover the library. Whether it may be
+shipped in a release of this AGPL-3.0-or-later app has not been decided or reviewed; decide that before moving it out of
+the debug build. The probe's screen shows the ARCore privacy notice.
+
 ## Planned future incorporation
 
 On-device slicing's real lineage turned out to be upstream OrcaSlicer (see

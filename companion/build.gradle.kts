@@ -40,6 +40,9 @@ dependencies {
  implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
  // The home-screen widget, as in the old app.
  implementation("androidx.glance:glance-appwidget:1.2.0")
+ // The developer's Scan probe only (src/debug): ARCore, under Google's ARCore Additional Terms of Service (not an open
+ // source licence; THIRD_PARTY_NOTICES.md). Not in release builds.
+ debugImplementation("com.google.ar:core:1.58.0")
  testImplementation("junit:junit:4.13.2")
  testImplementation("org.json:json:20240303")
  androidTestImplementation("androidx.test:runner:1.6.2")
