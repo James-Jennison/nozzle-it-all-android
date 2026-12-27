@@ -8,12 +8,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -115,8 +114,10 @@ internal fun TurntableInfo(plan: PlanView, warnRatio: Double, open: () -> Unit) 
 internal fun Viewfinder(state: ProbeState, guide: Boolean, warnRatio: Double, modifier: Modifier = Modifier, overlay: @Composable BoxScope.() -> Unit = {}) {
     val picture = state.preview
     val shape = if (picture == null) 9f / 16f else picture.width.toFloat() / picture.height
-    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Box(Modifier.fillMaxHeight().aspectRatio(shape, matchHeightConstraintsFirst = true).clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceContainerLowest)) {
+    BoxWithConstraints(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        // Fitted to both bounds: a 4:3 picture turned upright is wider than a tall, narrow room allows at its full height.
+        val (width, height) = fitInside(maxWidth.value, maxHeight.value, shape)
+        Box(Modifier.size(width.dp, height.dp).clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceContainerLowest)) {
             picture?.let { Image(it.asImageBitmap(), "What the camera sees", Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
             if (guide) {
                 val line = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)
@@ -164,12 +165,25 @@ internal fun BoxScope.RaisePhoneCard(plan: PlanView, confirm: () -> Unit) {
 internal fun BoxScope.LostCard(state: ProbeState) {
     OverCard {
         Text("Receiver lost", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
-        val plan = state.plan
-        Text(if (plan != null) "${plan.confirmed} of ${plan.taken} frames are confirmed on the computer. ${plan.taken - plan.confirmed} not confirmed. " +
-            "The list of steps is saved on this phone; the pictures are not." else "${state.sent} frames were handed to the connection.", style = MaterialTheme.typography.bodyMedium)
-        Text("This session cannot be joined again. End it, check the receiver, and start a new one.", style = MaterialTheme.typography.bodyMedium)
+        lostWords(state).forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
     }
 }
+
+/** What the lost-receiver card says. */
+internal fun lostWords(state: ProbeState): List<String> {
+    val plan = state.plan
+    return listOf(if (plan != null) "${plan.confirmed} of ${plan.taken} frames are confirmed on the computer. ${plan.taken - plan.confirmed} not confirmed. " +
+        "The list of steps is saved on this phone; the pictures are not." else "${state.sent} frames were handed to the connection.",
+        "This session cannot be joined again. End it, check the receiver, and start a new one.")
+}
+
+/** Whether the check screen may offer a step again: the session refuses it once the receiver is lost. */
+internal fun canRetake(state: ProbeState): Boolean = !state.lost && !state.capturing
+
+/** The last words of the check screen. */
+internal fun checkClosing(state: ProbeState): String =
+    if (state.lost) "The receiver is lost, so no step can be captured again. End session closes it."
+    else "The session is still open, so you can capture again. Done ends it."
 
 /** The one line under the preview, and whether it is a warning. */
 internal fun turntableMessage(state: ProbeState, warnRatio: Double): Pair<String, Boolean> {
@@ -177,17 +191,19 @@ internal fun turntableMessage(state: ProbeState, warnRatio: Double): Pair<String
     val at = plan.target
     val last = state.lastFrame
     val ratio = last?.softRatio
-    return when {
+    val line = when {
         state.lost -> "Capture is off." to true
         state.message != null -> state.message to true
         state.capturing -> "Taking the picture. Keep still." to false
         last != null && ratio != null && ratio < warnRatio -> "Frame ${plan.taken} (height ${last.height}, step ${last.step}) looks soft: ${(ratio * 100).toInt()}% of this height's usual.\nPress Undo, turn back one mark, capture again." to true
-        state.unconfirmedLate -> "A frame is not confirmed yet by the computer." to true
         !state.connected -> "Connecting to the receiver." to false
         plan.awaitingHeight -> "Capture is off until the phone is in place." to false
         at != null -> "Turn the paper to mark ${at.step}, take your hand away, then Capture.\nKeep the phone $CAPTURE_DISTANCE from the object." to false
         else -> "" to false
     }
+    // Added to the instruction, never in its place: a receiver that confirms nothing would hide it for good.
+    val late = state.unconfirmedLate && !state.lost && state.message == null && !state.capturing && !(ratio != null && ratio < warnRatio)
+    return if (late) listOf(line.first, "A frame is not confirmed yet by the computer.").filter { it.isNotEmpty() }.joinToString("\n") to true else line
 }
 
 /** Undo, the large Capture button, and Skip (Cancel while a step is captured again). */
@@ -236,10 +252,10 @@ internal fun StepsContent(plan: PlanView, warnRatio: Double, retake: (Int, Int) 
 }
 
 @Composable
-private fun CheckLine(words: String, action: String, act: () -> Unit) {
+private fun CheckLine(words: String, action: String, enabled: Boolean, act: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(words, Modifier.weight(1f))
-        TextButton(onClick = act) { Text(action) }
+        TextButton(onClick = act, enabled = enabled) { Text(action) }
     }
 }
 
@@ -251,11 +267,16 @@ private fun RecordLine(label: String, value: String) {
     }
 }
 
-/** What was kept and what is missing, while the session is still open and a step can still be captured. */
+/** What was kept and what is missing. While the receiver is there, a step can still be captured. */
 @Composable
 internal fun CheckScreen(state: ProbeState, warnRatio: Double, retake: (Int, Int) -> Unit, resume: () -> Unit, modifier: Modifier = Modifier) {
     val plan = state.plan ?: return
     Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).testTag("scan-check"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        val open = canRetake(state)
+        if (state.lost) NiaCard(Modifier.testTag("scan-check-lost")) {
+            Text("Receiver lost", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
+            lostWords(state).forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
+        }
         NiaCard(label = "Frames kept") {
             Text("${plan.taken} of ${plan.total} steps", fontFamily = Numeric, style = MaterialTheme.typography.headlineSmall)
             for (h in 1..plan.heights) {
@@ -267,14 +288,14 @@ internal fun CheckScreen(state: ProbeState, warnRatio: Double, retake: (Int, Int
                 }
             }
         }
-        val skipped = plan.skipped(); val soft = plan.soft(warnRatio); val open = plan.notTaken()
-        if (skipped.isNotEmpty() || soft.isNotEmpty() || open.isNotEmpty()) NiaCard(label = "Check before you take the setup down") {
-            skipped.forEach { s -> CheckLine("Skipped: height ${s.height}, step ${s.step}", "Capture it") { retake(s.height, s.step) } }
-            soft.forEach { s -> CheckLine("Soft: height ${s.height}, step ${s.step}", "Retake") { retake(s.height, s.step) } }
-            open.forEach { r ->
-                CheckLine("Not taken: height ${r.height}, " + if (r.first == r.last) "step ${r.first}" else "steps ${r.first}-${r.last}", "Capture it") { retake(r.height, r.first) }
+        val skipped = plan.skipped(); val soft = plan.soft(warnRatio); val missing = plan.notTaken()
+        if (skipped.isNotEmpty() || soft.isNotEmpty() || missing.isNotEmpty()) NiaCard(label = "Check before you take the setup down") {
+            skipped.forEach { s -> CheckLine("Skipped: height ${s.height}, step ${s.step}", "Capture it", open) { retake(s.height, s.step) } }
+            soft.forEach { s -> CheckLine("Soft: height ${s.height}, step ${s.step}", "Retake", open) { retake(s.height, s.step) } }
+            missing.forEach { r ->
+                CheckLine("Not taken: height ${r.height}, " + if (r.first == r.last) "step ${r.first}" else "steps ${r.first}-${r.last}", "Capture it", open) { retake(r.height, r.first) }
             }
-            if (open.isNotEmpty() && !state.lost) OutlinedButton(onClick = resume, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("scan-resume")) { Text("Keep capturing") }
+            if (missing.isNotEmpty() && !state.lost) OutlinedButton(onClick = resume, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("scan-resume")) { Text("Keep capturing") }
         }
         NiaCard(label = "Record") {
             RecordLine("Confirmed by the computer", if (state.acks) "${plan.confirmed} of ${plan.taken}" else "?")
@@ -282,7 +303,7 @@ internal fun CheckScreen(state: ProbeState, warnRatio: Double, retake: (Int, Int
             val seconds = state.elapsedMs / 1000
             RecordLine("Time", "${seconds / 60} min ${seconds % 60} s")
             RecordLine("summary.json on the computer", if (state.summaryWritten) "written" else "not confirmed")
-            Muted("The session is still open, so you can capture again. Done ends it.")
+            Muted(checkClosing(state))
         }
     }
 }

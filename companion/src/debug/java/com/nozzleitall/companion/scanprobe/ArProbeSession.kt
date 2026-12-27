@@ -378,19 +378,17 @@ class ArProbeSession(private val context: Context, private val log: ScanLog) {
         val link = stream ?: return
         when (s.window.decide(nowMs)) {
             StillWindow.Decision.WAIT -> return
-            StillWindow.Decision.TAKE -> {
+            StillWindow.Decision.TAKE, StillWindow.Decision.FAIL -> {
                 still = null
-                val shot = s.best ?: return
-                logStill(s, true, nowMs, shot)
-                sending = true
-                val number = runNumber
-                val seq = taken++
-                send(link, shot, seq, settings.jpegQuality) { ok -> results.add(Result(number, seq, ok, shot.sharpness)) }
-            }
-            StillWindow.Decision.FAIL -> {
-                still = null
-                logStill(s, false, nowMs, null)
-                state.value = state.value.copy(message = "No camera image from ARCore (tracking $lastTracking)")
+                val shot = s.best
+                logStill(s, shot != null, nowMs, shot)
+                if (shot == null) state.value = state.value.copy(message = stillFailure(s.images, s.errors.keys, lastTracking))
+                else {
+                    sending = true
+                    val number = runNumber
+                    val seq = taken++
+                    send(link, shot, seq, settings.jpegQuality) { ok -> results.add(Result(number, seq, ok, shot.sharpness)) }
+                }
             }
         }
         publish()
@@ -503,8 +501,9 @@ class ArProbeSession(private val context: Context, private val log: ScanLog) {
                         val score = centerSharpness(y, w, h)
                         // The next step is the plan's: it cannot change while a still is waiting.
                         val target = plan?.target
-                        if (target != null && s.window.offer(score))
-                            s.best = shot(frame, y, u, v, w, h, pose, image, words, score).also { it.header.put("mode", "turntable").put("height", target.height).put("step", target.step) }
+                        if (target != null) s.window.offer(score) {
+                            shot(frame, y, u, v, w, h, pose, image, words, score).also { it.header.put("mode", "turntable").put("height", target.height).put("step", target.step) }
+                        }?.let { s.best = it }
                     }
                     if (due && sharp >= now2.gate.minSharpness) {
                         gate.taken(pose!!, ts)

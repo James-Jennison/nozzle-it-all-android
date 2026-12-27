@@ -64,6 +64,13 @@ data class PlanView(
     }
 }
 
+/**
+ * The largest width and height of shape [ratio] (width over height) that stays inside [maxWidth] by [maxHeight]. One of
+ * the two bounds may be infinite.
+ */
+fun fitInside(maxWidth: Float, maxHeight: Float, ratio: Float): Pair<Float, Float> =
+    if (maxHeight * ratio <= maxWidth) maxHeight * ratio to maxHeight else maxWidth to maxWidth / ratio
+
 fun median(values: List<Double>): Double {
     if (values.isEmpty()) return 0.0
     val sorted = values.sorted(); val half = sorted.size / 2
@@ -149,6 +156,11 @@ class TurntablePlan(val marks: Int, val heights: Int) {
         .put("discarded", JSONArray(dropped))
 }
 
+/** What is said when a still ends with no picture: the camera gave none, or none of them could be prepared. */
+fun stillFailure(images: Int, errors: Set<String>, tracking: String): String =
+    if (images == 0) "No camera image from ARCore (tracking $tracking)"
+    else "The picture could not be prepared" + (if (errors.isEmpty()) "" else " (${errors.joinToString()})") + ". The step stays open."
+
 /** The choice of a still among the camera frames around the press: the sharpest within the window. */
 class StillWindow(val dueMs: Long) {
     enum class Decision { WAIT, TAKE, FAIL }
@@ -156,8 +168,11 @@ class StillWindow(val dueMs: Long) {
 
     fun isOpen(nowMs: Long): Boolean = nowMs >= dueMs
 
-    /** True when this picture is the sharpest so far, and so the one to keep. */
-    fun offer(score: Double): Boolean = (score > best).also { if (it) best = score }
+    /**
+     * The result of [make] when this picture is the sharpest so far, and so the one to keep; else null. The score counts
+     * only once [make] has returned: a picture that could not be copied is not the best.
+     */
+    fun <T : Any> offer(score: Double, make: () -> T): T? = if (score > best) make().also { best = score } else null
 
     fun decide(nowMs: Long): Decision = when {
         best >= 0 && nowMs >= dueMs + STILL_WINDOW_MS -> Decision.TAKE
