@@ -204,9 +204,20 @@ internal fun turntableMessage(state: ProbeState, warnRatio: Double): Pair<String
         else -> "" to false
     }
     // Added to the instruction, never in its place: a receiver that confirms nothing would hide it for good.
-    val late = state.unconfirmedLate && !state.lost && state.message == null && !state.capturing && !(ratio != null && ratio < warnRatio)
-    return if (late) listOf(line.first, "A frame is not confirmed yet by the computer.").filter { it.isNotEmpty() }.joinToString("\n") to true else line
+    if (state.lost || state.message != null || state.capturing) return line
+    val more = buildList {
+        if (state.source.lockMissed) add("Focus or exposure was not held for the last picture. The next Capture tries again.")
+        state.sizeNote?.let { add(it) }
+        if (state.unconfirmedLate && !(ratio != null && ratio < warnRatio)) add("A frame is not confirmed yet by the computer.")
+    }
+    return if (more.isEmpty()) line else (listOf(line.first) + more).filter { it.isNotEmpty() }.joinToString("\n") to true
 }
+
+/** Said when the camera permission is refused. */
+internal const val CAMERA_DENIED = "The camera was not allowed. It can be allowed in the phone's settings for this app."
+
+/** What is left of the screen's problem when the page is come back to: a refusal is over once the camera is allowed. */
+internal fun problemOnReturn(problem: String?, allowed: Boolean): String? = if (allowed && problem == CAMERA_DENIED) null else problem
 
 /** Undo, the large Capture button, and Skip (Cancel while a step is captured again). */
 @Composable

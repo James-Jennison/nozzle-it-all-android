@@ -66,9 +66,7 @@ class CameraXFrameSource(private val context: Context, private val owner: Lifecy
     private var facts: SensorFacts? = null
     private var rotationNeeded = 90
     private var wantLock = true
-    private var locked = false
-    /** Raised by every release of the lock: a lock still being made is then not kept. */
-    private var lockEpoch = 0
+    private val hold = FocusHold()
     private var closed = false
     /** Raised by every start and stop: what was begun before is dropped. */
     private var generation = 0
@@ -126,7 +124,7 @@ class CameraXFrameSource(private val context: Context, private val owner: Lifecy
 
     override fun start(options: SourceOptions) = main.execute {
         val mine = ++generation
-        state.update { it.copy(phase = SourcePhase.OPENING, problem = null, lock = "") }
+        state.update { it.copy(phase = SourcePhase.OPENING, problem = null, lock = "", lockMissed = false) }
         withProvider { p -> if (mine == generation) bind(p, options) }
     }
 
@@ -173,6 +171,11 @@ class CameraXFrameSource(private val context: Context, private val owner: Lifecy
             }
         }
         val open = now.type == CameraState.Type.OPEN
+        // Focus metering does not outlive a closed camera for certain: hold again at the next still.
+        if (hold.camera(open)) {
+            letGo()
+            state.update { it.copy(lock = "", lockMissed = false) }
+        }
         state.update {
             it.copy(phase = if (open) SourcePhase.OPEN else if (words != null) SourcePhase.FAILED else SourcePhase.OPENING, problem = if (open) null else words)
         }
@@ -181,6 +184,7 @@ class CameraXFrameSource(private val context: Context, private val owner: Lifecy
     /** Unbinds what this object bound, and nothing else. */
     private fun release() {
         letGo()
+        hold.unbound()
         camera?.cameraInfo?.cameraState?.removeObservers(owner)
         analysis?.clearAnalyzer()
         val bound = listOfNotNull(analysis, capture)
@@ -191,7 +195,7 @@ class CameraXFrameSource(private val context: Context, private val owner: Lifecy
     override fun stop() = main.execute {
         generation++
         release()
-        state.update { it.copy(phase = SourcePhase.CLOSED, problem = null, lock = "") }
+        state.update { it.copy(phase = SourcePhase.CLOSED, problem = null, lock = "", lockMissed = false) }
     }
 
     override fun close() = main.execute {
@@ -234,52 +238,54 @@ class CameraXFrameSource(private val context: Context, private val owner: Lifecy
 
     override fun capture(result: (Result<CapturedStill>) -> Unit) = main.execute {
         val mine = generation
+        // A press given up on may still be focusing: it takes no picture and says nothing of the lock.
+        val press = hold.press()
         val take = {
             val use = capture
-            if (mine == generation && use != null) shoot(use, result)
+            if (mine == generation && hold.current(press) && use != null) shoot(use, result)
         }
         if (capture == null) result(Result.failure(IllegalStateException("the camera is not open")))
-        else if (wantLock && !locked) lock(mine, take) else take()
+        else if (wantLock && !hold.held) lock(mine, press, take) else take()
     }
 
-    /** Focuses and meters on the middle, keeps the focus there, then holds exposure and white balance. */
-    private fun lock(mine: Int, then: () -> Unit) {
+    /** Focuses and meters on the middle and, when that worked, keeps the focus and holds exposure and white balance. */
+    private fun lock(mine: Int, press: Int, then: () -> Unit) {
         val bound = camera ?: return then()
-        val epoch = lockEpoch
+        val since = hold.locking()
+        fun settle(focused: Boolean, exposureLocked: Boolean, words: String) {
+            if (!hold.locked(since, focused, exposureLocked)) letGo()
+            else state.update { it.copy(lock = words, lockMissed = !hold.held) }
+            then()
+        }
+        fun stale() = mine != generation || !hold.current(press)
         try {
             val point = SurfaceOrientedMeteringPointFactory(1f, 1f).createPoint(0.5f, 0.5f)
             val focus = bound.cameraControl.startFocusAndMetering(FocusMeteringAction.Builder(point).disableAutoCancel().build())
             focus.addListener({
-                if (mine != generation) return@addListener
+                if (stale()) return@addListener
                 val focused = runCatching { focus.get().isFocusSuccessful }.getOrDefault(false)
+                // Exposure is not held on a focus that failed: the next still finds both again.
+                if (!focused) { settle(false, false, lockWords(false, false)); return@addListener }
                 val held = Camera2CameraControl.from(bound.cameraControl).setCaptureRequestOptions(CaptureRequestOptions.Builder()
                     .setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, true).setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, true).build())
                 held.addListener({
-                    if (mine != generation) return@addListener
+                    if (stale()) return@addListener
                     val applied = runCatching { held.get() }.isSuccess
-                    if (epoch != lockEpoch) { letGo(); then(); return@addListener }
-                    locked = true
-                    state.update {
-                        it.copy(lock = (if (focused) "focus held" else "focus did not report success") + ", exposure and white balance " +
-                            if (applied) "lock asked for" else "lock refused")
-                    }
-                    then()
+                    settle(true, applied, lockWords(true, applied))
                 }, main)
             }, main)
         } catch (e: Exception) {
-            state.update { it.copy(lock = "lock not possible: ${e.javaClass.simpleName}") }
-            then()
+            settle(false, false, "lock not possible: ${e.javaClass.simpleName}")
         }
     }
 
     override fun unlock() = main.execute {
         letGo()
-        state.update { it.copy(lock = "") }
+        state.update { it.copy(lock = "", lockMissed = false) }
     }
 
     private fun letGo() {
-        lockEpoch++
-        locked = false
+        hold.release()
         val bound = camera ?: return
         runCatching {
             bound.cameraControl.cancelFocusAndMetering()

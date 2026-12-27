@@ -88,7 +88,7 @@ class TurntableSession(
         log.write("start", JSONObject().put("source", source.kind).put("resolution", use.resolutionId).put("receiver", "${use.host}:${use.port}")
             .put("mode", "TURNTABLE").put("marks", use.marks).put("heights", use.heights).put("jpegQuality", use.jpegQuality).put("lockFocus", use.lockFocus))
         state.value = state.value.copy(running = true, problem = null, sent = 0, dropped = 0, connected = false, lost = false, acks = false, stored = 0, discardedThere = 0,
-            checking = false, summaryWritten = false, elapsedMs = 0, message = null, lastFrame = null, unconfirmedLate = false, sharpness = 0.0, intrinsics = null, intrinsicsSource = null)
+            checking = false, summaryWritten = false, elapsedMs = 0, message = null, lastFrame = null, unconfirmedLate = false, sharpness = 0.0, intrinsics = null, intrinsicsSource = null, sizeNote = null)
         publish()
         writeRecord()
     }
@@ -200,7 +200,7 @@ class TurntableSession(
             .put("camera", camera.description).put("poseConvention", "none: no pose is sent, the computer solves the cameras"))
     }
 
-    private fun configId() = "${source.kind}:${source.states.value.cameraId}:${options?.resolutionId}"
+    private fun configId(size: String? = options?.resolutionId) = "${source.kind}:${source.states.value.cameraId}:$size"
 
     private fun note(type: String, data: JSONObject) {
         log.write(type, JSONObject(data.toString()))
@@ -247,7 +247,8 @@ class TurntableSession(
         val file = record ?: return
         try {
             writeAtomically(file, p.toJson().put("session", file.nameWithoutExtension).put("mode", "turntable").put("source", source.kind)
-                .put("receiver", options?.let { "${it.host}:${it.port}" }).put("stored", state.value.stored).put("ended", ended ?: JSONObject.NULL).toString())
+                .put("receiver", options?.let { "${it.host}:${it.port}" }).put("askedResolution", options?.resolutionId)
+                .put("otherSize", state.value.sizeNote ?: JSONObject.NULL).put("stored", state.value.stored).put("ended", ended ?: JSONObject.NULL).toString())
         } catch (e: Exception) {
             log.write("problem", JSONObject().put("words", "The session record: ${e.javaClass.simpleName}: ${e.message}"))
         }
@@ -297,10 +298,15 @@ class TurntableSession(
             return
         }
         val quality = options?.jpegQuality ?: return
+        // The camera may give another size than the one chosen; a phone that turns the pixels itself only swaps them.
+        val asked = options?.resolutionId ?: return
+        val got = "${shot.width}x${shot.height}"
+        val other = asked != got && asked != "${shot.height}x${shot.width}"
         val seq = taken++
-        val message = keyframeMessage(stillHeader(shot, source.kind, configId(), s.height, s.step, seq, quality, clock() * 1_000_000), shot.jpeg)
+        val message = keyframeMessage(stillHeader(shot, source.kind, configId(if (other) got else asked), s.height, s.step, seq, quality, clock() * 1_000_000), shot.jpeg)
         if (message.size > STILL_MESSAGE_LIMIT) {
-            failed("The picture is too large to send (${message.size / 1_000_000} MB). Choose a smaller size or a lower JPEG quality.", waited)
+            failed("The picture is too large to send (${message.size / 1_000_000} MB). Size and JPEG quality are fixed while a session runs: " +
+                "end this session, choose a smaller size or a lower quality, and start a new one.", waited)
             return
         }
         if (!to.send(message)) {
@@ -309,11 +315,12 @@ class TurntableSession(
         }
         sent++
         note("still", JSONObject().put("ok", true).put("waitedMs", waited).put("seq", seq).put("jpegBytes", shot.jpeg.size).put("width", shot.width).put("height", shot.height)
-            .put("rotationDegrees", shot.rotationDegrees).put("fx", shot.intrinsics?.fx?.toDouble()).put("intrinsicsSource", shot.intrinsicsSource))
+            .put("rotationDegrees", shot.rotationDegrees).put("askedResolution", asked).put("fx", shot.intrinsics?.fx?.toDouble()).put("intrinsicsSource", shot.intrinsicsSource))
         val replaced = p.captured(seq, shot.sharpness)
         sentAt[seq] = clock()
         replaced?.let { discard(it) }
-        state.value = state.value.copy(lastFrame = p.view().at(s.height, s.step), message = null, sent = sent, intrinsics = shot.intrinsics, intrinsicsSource = shot.intrinsicsSource)
+        state.value = state.value.copy(lastFrame = p.view().at(s.height, s.step), message = null, sent = sent, intrinsics = shot.intrinsics, intrinsicsSource = shot.intrinsicsSource,
+            sizeNote = if (other) "The camera gave $got, not the chosen $asked." else null)
         advanced()
     }
 

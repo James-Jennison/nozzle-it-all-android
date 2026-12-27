@@ -13,13 +13,17 @@ data class Resolution(val width: Int, val height: Int, val high: Boolean = false
 
 enum class SourcePhase { CLOSED, OPENING, OPEN, FAILED }
 
-/** [problem] is said on the screen. [lock] says what became of the focus and exposure lock. */
+/**
+ * [problem] is said on the screen. [lock] says what became of the focus and exposure lock, and [lockMissed] that it
+ * was wanted and not made.
+ */
 data class SourceState(
     val phase: SourcePhase = SourcePhase.CLOSED,
     val problem: String? = null,
     val resolutions: List<Resolution> = emptyList(),
     val cameraId: String = "",
     val lock: String = "",
+    val lockMissed: Boolean = false,
     /** What the camera says of itself, for the receiver. */
     val description: JSONObject? = null,
 )
@@ -59,7 +63,7 @@ interface FrameSource {
     fun start(options: SourceOptions)
     /** Releases the camera. [start] opens it again. */
     fun stop()
-    /** One still. [result] is called once, on any thread, or never if the camera is stopped first. */
+    /** One still. [result] is called once, on any thread, or never if the camera is stopped or another still is asked for first. */
     fun capture(result: (Result<CapturedStill>) -> Unit)
     /** Lets focus and exposure move again, for the phone at another height. The next still locks them anew. */
     fun unlock()

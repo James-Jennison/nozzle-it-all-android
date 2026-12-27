@@ -127,7 +127,7 @@ fun ScanProbeScreen(back: () -> Unit) {
     fun useCamera() { if (turntable) turntableSession.prepare() else openContinuous() }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { now ->
         granted = now
-        if (now) { problem = null; useCamera() } else problem = "The camera was not allowed. It can be allowed in the phone's settings for this app."
+        if (now) { problem = null; useCamera() } else problem = CAMERA_DENIED
     }
 
     LaunchedEffect(settings.mode) {
@@ -159,7 +159,7 @@ fun ScanProbeScreen(back: () -> Unit) {
         val watch = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) endAll("left-app")
             // The permission may have been given in the phone's settings meanwhile.
-            if (event == Lifecycle.Event.ON_RESUME) granted = allowed()
+            if (event == Lifecycle.Event.ON_RESUME) { granted = allowed(); problem = problemOnReturn(problem, granted) }
         }
         owner.lifecycle.addObserver(watch)
         // The session's close is posted before the thread is shut down, so it still runs.

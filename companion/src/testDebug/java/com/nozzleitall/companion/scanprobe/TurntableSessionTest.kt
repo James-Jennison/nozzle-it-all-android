@@ -32,8 +32,8 @@ class TurntableSessionTest {
         override fun unlock() { unlocks++ }
         override fun close() { closed = true }
 
-        fun give(sharpness: Double = 100.0, jpeg: ByteArray = byteArrayOf(1, 2, 3)) = waiting.removeAt(0)(Result.success(
-            CapturedStill(jpeg, 4000, 3000, 90, 42L, sharpness, Intrinsics(2500f, 2500f, 2000f, 1500f, 4000, 3000), INTRINSICS_COMPUTED)))
+        fun give(sharpness: Double = 100.0, jpeg: ByteArray = byteArrayOf(1, 2, 3), width: Int = 4000, height: Int = 3000) = waiting.removeAt(0)(Result.success(
+            CapturedStill(jpeg, width, height, 90, 42L, sharpness, Intrinsics(2500f, 2500f, 2000f, 1500f, 4000, 3000), INTRINSICS_COMPUTED)))
         fun fail(words: String) = waiting.removeAt(0)(Result.failure(IllegalStateException(words)))
     }
 
@@ -151,7 +151,46 @@ class TurntableSessionTest {
         rig.session.capture(); rig.pass(500)
         rig.source.give(jpeg = ByteArray(STILL_MESSAGE_LIMIT.toInt()))
         assertTrue(rig.state.message!!.contains("too large"))
+        assertTrue("the settings are locked while it runs", rig.state.message!!.contains("end this session"))
         assertTrue(rig.link.frames.isEmpty())
+    }
+
+    @Test fun anotherSizeThanTheChosenOneIsSaidAndNamed() {
+        val rig = Rig()
+        rig.session.capture(); rig.pass(500)
+        rig.source.give(width = 1920, height = 1080)
+        assertEquals("fake:0:1920x1080", rig.link.frames.single().first.getString("configId"))
+        assertEquals("4000x3000", rig.link.ofType("still").single().getString("askedResolution"))
+        val (words, warn) = turntableMessage(rig.state, 0.6)
+        assertTrue(warn && words.contains("gave 1920x1080, not the chosen 4000x3000"))
+        assertTrue("the instruction stays", words.contains("Turn the paper"))
+        assertTrue(rig.record().getString("otherSize").contains("1920x1080"))
+    }
+
+    @Test fun theChosenSizeTurnedByThePhoneIsNotAnotherSize() {
+        val rig = Rig()
+        rig.session.capture(); rig.pass(500)
+        rig.source.give(width = 3000, height = 4000)
+        assertNull(rig.state.sizeNote)
+        assertEquals("fake:0:4000x3000", rig.link.frames.single().first.getString("configId"))
+    }
+
+    @Test fun aLockThatWasNotMadeIsSaidOnTheCaptureScreen() {
+        val rig = Rig()
+        rig.take()
+        rig.source.states.value = rig.source.states.value.copy(lockMissed = true)
+        rig.session.tick()
+        val (words, warn) = turntableMessage(rig.state, 0.6)
+        assertTrue(warn && words.contains("not held") && words.contains("Turn the paper"))
+        rig.source.states.value = rig.source.states.value.copy(lockMissed = false)
+        rig.session.tick()
+        assertFalse(turntableMessage(rig.state, 0.6).first.contains("not held"))
+    }
+
+    @Test fun aRefusalIsNotSaidOnceTheCameraIsAllowed() {
+        assertNull(problemOnReturn(CAMERA_DENIED, allowed = true))
+        assertEquals(CAMERA_DENIED, problemOnReturn(CAMERA_DENIED, allowed = false))
+        assertEquals("another", problemOnReturn("another", allowed = true))
     }
 
     @Test fun captureUndoSkipFinishAndTheReceiversReplies() {

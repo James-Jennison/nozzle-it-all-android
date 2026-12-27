@@ -60,6 +60,8 @@ data class ProbeState(
     val source: SourceState = SourceState(),
     /** Turntable only: where the last still's intrinsics came from. */
     val intrinsicsSource: String? = null,
+    /** Turntable only: the camera gave another size than the one chosen. */
+    val sizeNote: String? = null,
 ) {
     fun json(): JSONObject = JSONObject().put("cameraFps", cameraFps).put("tracking", tracking).put("pose", pose?.json()).put("intrinsics", intrinsics?.json())
         .put("sharpness", sharpness).put("sent", sent).put("dropped", dropped).put("depthSent", depthSent).put("sentPerSecond", sentPerSecond).put("mbit", mbit)

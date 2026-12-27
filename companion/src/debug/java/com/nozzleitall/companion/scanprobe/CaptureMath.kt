@@ -102,3 +102,55 @@ fun stillHeader(still: CapturedStill, source: String, configId: String, height: 
         .put("width", still.width).put("imageHeight", still.height).put("rotationDegrees", still.rotationDegrees)
         .put("intrinsics", still.intrinsics?.json()).put("intrinsicsSource", still.intrinsicsSource).put("intrinsicsVerified", false)
         .put("sharpness", still.sharpness).put("jpegQuality", jpegQuality).put("capture", still.metadata)
+
+/**
+ * Which press of Capture counts, and whether focus and exposure are held. A lock counts as held only when the focus
+ * reported success and the exposure and white balance lock was taken; anything less is tried again at the next still.
+ * The camera source keeps it on the main thread.
+ */
+class FocusHold {
+    var held = false
+        private set
+    private var releases = 0
+    private var presses = 0
+    private var wasOpen = false
+    private var opened = false
+
+    /** A new press. What an earlier press is still waiting for no longer counts. */
+    fun press(): Int = ++presses
+    fun current(press: Int) = press == presses
+
+    /** To be given back to [locked], so that a release in between is seen. */
+    fun locking(): Int = releases
+
+    /** False when the hold was released while it was being made: it is then to be let go again. */
+    fun locked(since: Int, focused: Boolean, exposureLocked: Boolean): Boolean {
+        if (since != releases) return false
+        held = focused && exposureLocked
+        return true
+    }
+
+    fun release() { releases++; held = false }
+
+    /**
+     * The camera's openness as it is reported. True when it closed, or opened again, under a session: what was held
+     * then is not to be trusted and is to be let go.
+     */
+    fun camera(open: Boolean): Boolean {
+        if (open == wasOpen) return false
+        wasOpen = open
+        val again = !open || opened
+        if (open) opened = true
+        return again
+    }
+
+    /** The camera was unbound: the next opening is a first one. */
+    fun unbound() { release(); wasOpen = false; opened = false }
+}
+
+/** What the Settings readouts and a frame's metadata say of a lock. */
+fun lockWords(focused: Boolean, exposureLocked: Boolean): String = when {
+    !focused -> "focus did not report success, nothing held"
+    !exposureLocked -> "focus held, exposure and white balance lock refused"
+    else -> "focus held, exposure and white balance lock asked for"
+}
