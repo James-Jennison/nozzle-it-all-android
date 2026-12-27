@@ -152,20 +152,26 @@ class Preview(val pixels: IntArray, val width: Int, val height: Int)
 
 /**
  * The viewfinder: the camera's picture made smaller (the longer side of the camera's picture at most [maxLong]) and
- * turned a quarter turn for a phone held upright. [y] is the packed brightness, [u] and [v] the packed quarter-size color
- * planes. Full-range BT.601, as JPEG uses, in 16-bit fixed point.
+ * turned [rotation] degrees clockwise so that it stands upright (90 for a phone held upright with the usual sensor).
+ * [y] is the packed brightness, [u] and [v] the packed quarter-size color planes. Full-range BT.601, as JPEG uses, in
+ * 16-bit fixed point.
  */
-fun previewArgb(y: ByteArray, u: ByteArray, v: ByteArray, width: Int, height: Int, maxLong: Int = 640): Preview {
+fun previewArgb(y: ByteArray, u: ByteArray, v: ByteArray, width: Int, height: Int, maxLong: Int = 640, rotation: Int = 90): Preview {
     val step = maxOf(1, (width + maxLong - 1) / maxLong)
-    val w = height / step; val h = width / step
+    val quarter = rotation == 90 || rotation == 270
+    val w = (if (quarter) height else width) / step; val h = (if (quarter) width else height) / step
     val pixels = IntArray(w * h)
     val chromaWidth = width / 2; val chromaHeight = height / 2
     for (row in 0 until h) {
-        val x = row * step
-        val cx = min(x / 2, chromaWidth - 1)
         for (col in 0 until w) {
-            val line = height - 1 - col * step
-            val c = min(line / 2, chromaHeight - 1) * chromaWidth + cx
+            val x: Int; val line: Int
+            when (rotation) {
+                90 -> { x = row * step; line = height - 1 - col * step }
+                180 -> { x = width - 1 - col * step; line = height - 1 - row * step }
+                270 -> { x = width - 1 - row * step; line = col * step }
+                else -> { x = col * step; line = row * step }
+            }
+            val c = min(line / 2, chromaHeight - 1) * chromaWidth + min(x / 2, chromaWidth - 1)
             val l = ((y[line * width + x].toInt() and 255) shl 16) + 32768
             val cb = (u[c].toInt() and 255) - 128; val cr = (v[c].toInt() and 255) - 128
             val r = ((l + 91881 * cr) shr 16).coerceIn(0, 255)
