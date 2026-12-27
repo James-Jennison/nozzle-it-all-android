@@ -54,7 +54,8 @@ class Moonraker(address: String, rawApiKey: String = "") : PrinterService, Conso
                 (number("virtual_sdcard", "progress") ?: 0.0).coerceIn(0.0, 1.0).toFloat(),
                 active.takeIf { it.isNotEmpty() }?.let { number(it, "temperature") }, active.takeIf { it.isNotEmpty() }?.let { number(it, "target") }, number("heater_bed", "temperature"), number("heater_bed", "target"), stats?.finiteNonnegative("print_duration"),
                 stats?.optJSONObject("info")?.optInt("current_layer")?.takeIf { it > 0 },
-                stats?.optJSONObject("info")?.optInt("total_layer")?.takeIf { it > 0 }, active)
+                stats?.optJSONObject("info")?.optInt("total_layer")?.takeIf { it > 0 }, active,
+                if (ready) PauseReason.shown(stats) else null)
         }
         fun start(file: String) = PrinterCommand("Start $file", "printer/print/start", mapOf("filename" to file), setOf("standby", "complete", "cancelled", "error"))
 
@@ -304,7 +305,7 @@ class Moonraker(address: String, rawApiKey: String = "") : PrinterService, Conso
             // every extruderN up front is still exactly one atomic call, so it is strictly more
             // coherent than the old two-step read, not less - there is no window between "see
             // who's active" and "read their temperature" for the tool to have changed in.
-            val fields = mapOf("webhooks" to "state", "toolhead" to "extruder", "print_stats" to "state,filename,print_duration,info", "virtual_sdcard" to "progress",
+            val fields = mapOf("webhooks" to "state", "toolhead" to "extruder", "print_stats" to "state,filename,print_duration,info,message,exception", "virtual_sdcard" to "progress",
                 "extruder" to "temperature,target", "extruder1" to "temperature,target", "extruder2" to "temperature,target", "extruder3" to "temperature,target",
                 "heater_bed" to "temperature,target")
             val result = request("printer/objects/query", fields) as JSONObject

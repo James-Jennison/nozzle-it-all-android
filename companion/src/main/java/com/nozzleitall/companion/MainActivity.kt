@@ -15,8 +15,13 @@ import com.nozzleitall.companion.jobs.JobJournal
 import com.nozzleitall.companion.jobs.androidDirectorySync
 import com.nozzleitall.companion.jobs.printersToSettle
 import android.Manifest
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import androidx.compose.runtime.key
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -72,6 +77,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -125,12 +131,32 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         // The person turned background watching on earlier: it runs again whenever the app is opened.
         if (MonitorService.wanted(this) && MonitorService.canNotify(this)) try { MonitorService.set(this, true) } catch (_: Exception) { }
-        setContent { CompanionTheme { CompanionApp() } }
+        // Opened by a printer's notice. Not again when the screen is rebuilt or the app is picked from the recents list.
+        if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) toOpen.value = intent.getStringExtra(EXTRA_PRINTER)
+        setContent { CompanionTheme { CompanionApp(toOpen = toOpen.value, opened = { toOpen.value = null }) } }
         // Once for each time the app's process starts, whatever the system hands back of an earlier screen: a process the
         // system stopped for memory comes back with saved state, and its interrupted send still has to be settled.
         if (settledThisProcess.compareAndSet(false, true)) settleWhatWasLeft()
         // The widget, if one is on the home screen, is brought up to date when the app is opened.
         PrintersWidget.refresh(applicationContext)
+    }
+
+    private val toOpen = mutableStateOf<String?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        intent.getStringExtra(EXTRA_PRINTER)?.let { toOpen.value = it }
+    }
+
+    companion object {
+        private const val EXTRA_PRINTER = "printer"
+
+        /** For a notification: the app, on that printer's screen. */
+        fun openPrinter(context: Context, printerId: String): PendingIntent = PendingIntent.getActivity(context, 0,
+            // The link makes each printer's intent its own; the extra is what the screen reads.
+            Intent(context, MainActivity::class.java).setAction("com.nozzleitall.companion.OPEN_PRINTER").setData(Uri.parse(printerLink(printerId))).putExtra(EXTRA_PRINTER, printerId)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
     /**
@@ -174,7 +200,7 @@ private val Violet = Color(0xFF8B5CF6)
 fun CompanionTheme(content: @Composable () -> Unit) = NiaTheme(content)
 
 @Composable
-fun CompanionApp(model: PrintersViewModel = viewModel()) {
+fun CompanionApp(model: PrintersViewModel = viewModel(), toOpen: String? = null, opened: () -> Unit = {}) {
     val state by model.state.collectAsStateWithLifecycle()
     val owner = LocalLifecycleOwner.current
     // Printers are read only while the app is on screen. Watching in the background is the monitor's job, a later step.
@@ -184,6 +210,9 @@ fun CompanionApp(model: PrintersViewModel = viewModel()) {
     var filesOf by rememberSaveable { mutableStateOf<String?>(null) }
     var controlsOf by rememberSaveable { mutableStateOf<String?>(null) }
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(toOpen) {
+        if (toOpen != null) { openId = toOpen; history = false; adding = false; filesOf = null; controlsOf = null; opened() }
+    }
     val open = state.printers.firstOrNull { it.id == openId }
     state.notice?.let { notice ->
         AlertDialog(onDismissRequest = model::clearNotice, confirmButton = { TextButton(onClick = model::clearNotice) { Text("OK") } }, text = { Text(notice, Modifier.verticalScroll(rememberScrollState())) })
@@ -193,7 +222,8 @@ fun CompanionApp(model: PrintersViewModel = viewModel()) {
         adding -> { BackHandler { adding = false }; AddPrinterScreen(state.printers, onDone = { adding = false }, add = model::add) }
         open != null && controlsOf == open.id -> { BackHandler { controlsOf = null }; MoreControlsScreen(open, back = { controlsOf = null }) }
         open != null && filesOf == open.id -> { BackHandler { filesOf = null }; PrinterFilesScreen(open, back = { filesOf = null }) }
-        open != null -> { BackHandler { openId = null }; PrinterScreen(open, state.readings[open.id], state.busy[open.id], model, back = { openId = null }, remove = { model.remove(open.id); openId = null }, files = { filesOf = open.id }, more = { controlsOf = open.id }) }
+        // Keyed by printer: a question left open about one printer is never carried to another that a notice opens.
+        open != null -> key(open.id) { BackHandler { openId = null }; PrinterScreen(open, state.readings[open.id], state.busy[open.id], model, back = { openId = null }, remove = { model.remove(open.id); openId = null }, files = { filesOf = open.id }, more = { controlsOf = open.id }) }
         else -> PrintersScreen(state, model, add = { adding = true }, open = { openId = it }, startNewList = model::startNewList, history = { history = true })
     }
 }
@@ -682,6 +712,7 @@ private fun TileBody(label: String?, view: TileView, showState: Boolean = true) 
 @Composable
 private fun WatchSwitch() {
     val context = LocalContext.current
+    var reason by remember { mutableStateOf(MonitorService.tellsPauseReason(context)) }
     var on by remember { mutableStateOf(MonitorService.wanted(context) && MonitorService.canNotify(context)) }
     var refused by rememberSaveable { mutableStateOf(false) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -699,6 +730,16 @@ private fun WatchSwitch() {
             else if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) ask.launch(Manifest.permission.POST_NOTIFICATIONS)
             else { MonitorService.set(context, true); on = true }
         })
+    }
+    // The whole row is the switch, so that a screen reader says what it is for along with whether it is on.
+    Row(Modifier.fillMaxWidth().testTag("pause-reason-switch").toggleable(value = reason, role = Role.Switch) { reason = it; MonitorService.setTellsPauseReason(context, it) },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text("Why a printer paused a print", style = MaterialTheme.typography.titleSmall)
+            Text("While watching is on: when a printer pauses a print and says why, such as by its own defect detection, the notification says it.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = reason, onCheckedChange = null)
     }
 }
 
@@ -937,6 +978,10 @@ private fun PrinterScreen(printer: SavedPrinter, reading: Reading?, busy: Contro
     val view = tileOf(reading)
     Page(printer.label, back, status = PageStatus(toneColor(view.tone), view.state)) {
         NiaCard { TileBody(null, view, showState = false) }
+        // Why the printer paused or stopped, in its own words; nothing when it gives none. Pause and Resume are below.
+        shown?.takeIf { it.ready }?.let { s -> pauseBlockText(s, multiTool(printer.kind))?.let {
+            NiaNote(if (s.state == "error") Tone2.BAD else Tone2.WARN, null, it, Modifier.testTag("pause-reason"), icon = if (s.state == "error") Icons.Filled.Error else Icons.Filled.Warning)
+        } }
         val offered = offeredControls(reading)
         if (offered.any { it != Control.EMERGENCY_STOP }) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             for (c in offered) when (c) {

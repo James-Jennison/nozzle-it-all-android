@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,7 +49,7 @@ class MonitorService : Service() {
         scope.cancel()
         PrintersWidget.refresh(applicationContext)
         // At once, not when the loop gets round to it: the progress this service kept up is no longer kept up.
-        try { val manager = getSystemService(NotificationManager::class.java); for (n in manager.activeNotifications) if (n.tag == TAG_PROGRESS) manager.cancel(n.tag, n.id) } catch (_: Exception) { }
+        try { val manager = getSystemService(NotificationManager::class.java); for (n in manager.activeNotifications) if (n.id == PROGRESS_ID && n.tag != null) manager.cancel(n.tag, n.id) } catch (_: Exception) { }
         super.onDestroy()
     }
 
@@ -79,12 +80,18 @@ class MonitorService : Service() {
                         readings[p.id] = if (snapshot != null) Reading(snapshot) else Reading(error = why)
                         val (next, notice) = watchStep(p.label, known[p.id], snapshot)
                         known[p.id] = next
-                        if (notice != null) manager.notify(p.id.hashCode(), alert(notice))
+                        // One slot per printer: a print's notices replace each other. A pause the printer gives a reason
+                        // for is told with that reason, once, and is taken down when the print goes on.
+                        val told = alertStep(pauses, p.id, p.label, snapshot, notice, tellsPauseReason(this), multiTool(p.kind), SystemClock.elapsedRealtime())
+                        // The tag is the printer's whole id, so no two printers share a notification.
+                        slots.publish(p.id, told, removed = { p.id in forgotten },
+                            post = { say, quiet -> manager.notify(p.id, ALERT_ID, if (told.isReason) pauseAlert(say, p.id, quiet) else alert(say)) },
+                            cancel = { manager.cancel(p.id, ALERT_ID) })
                         // While a print runs, its progress stays where the lock screen shows it. A printer that has
                         // stopped answering keeps the last progress it gave until the person has been told so, then none.
                         val going = progressOf(p.label, snapshot)
                         // Not after the watching has been stopped: the read above can outlast the stop by a few seconds.
-                        if (going != null) { if (scope.isActive && p.id !in forgotten) { manager.notify(TAG_PROGRESS, p.id.hashCode(), progress(going)); progressShown += p.id } }
+                        if (going != null) { if (scope.isActive && p.id !in forgotten) { manager.notify(p.id, PROGRESS_ID, progress(going)); progressShown += p.id } }
                         else if (snapshot != null || next?.toldOffline == true) clearProgress(manager, p.id)
                     }
                     // The widget on the home screen is kept in step with what was just read, at no further cost to the printers.
@@ -101,7 +108,7 @@ class MonitorService : Service() {
     }
 
     private val progressShown = HashSet<String>()
-    private fun clearProgress(manager: NotificationManager, id: String) { if (progressShown.remove(id)) manager.cancel(TAG_PROGRESS, id.hashCode()) }
+    private fun clearProgress(manager: NotificationManager, id: String) { if (progressShown.remove(id)) manager.cancel(id, PROGRESS_ID) }
 
     /**
      * The progress of one print. It is quiet (it never sounds or buzzes), shown in full on the lock screen, and on
@@ -121,6 +128,11 @@ class MonitorService : Service() {
         return builder.build()
     }
 
+    /** Why the printer paused: a tap opens that printer's screen. It only shows; it has no button that sends anything. */
+    private fun pauseAlert(notice: Notice, printerId: String, quiet: Boolean): Notification = Notification.Builder(this, CHANNEL_ALERTS).setSmallIcon(R.drawable.ic_launcher_monochrome)
+        .setContentTitle(notice.title).setContentText(notice.text).setStyle(Notification.BigTextStyle().bigText(notice.text)).setAutoCancel(true)
+        .setOnlyAlertOnce(quiet).setContentIntent(MainActivity.openPrinter(this, printerId)).build()
+
     private fun closeQuietly(service: PrinterService?) { try { service?.close() } catch (_: Exception) { } }
 
     private fun open(): PendingIntent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
@@ -133,17 +145,31 @@ class MonitorService : Service() {
 
     companion object {
         /**
-         * A printer was removed: its progress goes now, not at the next reading, and a reading already under way does
+         * A printer was removed: its progress and any pause notice go now, not at the next reading, and a reading already under way does
          * not put it back. The id is dropped once a reading finds the saved list without it.
          */
         private val forgotten: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+        // Kept as long as the app's process, so that watching turned off and on again does not tell a pause twice.
+        private val pauses = PauseEvents()
+        private val slots = PauseSlots()
+        private const val PAUSE_REASON = "pauseReason"
+        /** The person's switch for notices that say why a printer paused a print. On until they turn it off. */
+        fun tellsPauseReason(context: Context): Boolean = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(PAUSE_REASON, true)
+        fun setTellsPauseReason(context: Context, on: Boolean) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(PAUSE_REASON, on).apply() }
         fun forget(context: Context, printerId: String) {
             forgotten += printerId
-            try { context.getSystemService(NotificationManager::class.java).cancel(TAG_PROGRESS, printerId.hashCode()) } catch (_: Exception) { }
+            try {
+                val manager = context.getSystemService(NotificationManager::class.java)
+                manager.cancel(printerId, PROGRESS_ID)
+                slots.forget(printerId) { manager.cancel(printerId, ALERT_ID) }
+            } catch (_: Exception) { }
         }
         private const val CHANNEL_STATUS = "monitor-status"
         private const val CHANNEL_PROGRESS = "print-progress"
-        private const val TAG_PROGRESS = "progress"
+        // Every printer's notifications are tagged with its id: one slot for its alerts and one for its progress.
+        private const val ALERT_ID = 2
+        private const val PROGRESS_ID = 3
         internal const val CHANNEL_ALERTS = "print-alerts"
         private const val STATUS_ID = 1
         private const val PERIOD_MS = 15_000L
