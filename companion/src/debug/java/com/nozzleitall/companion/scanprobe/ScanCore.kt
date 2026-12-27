@@ -138,6 +138,45 @@ fun sharpness(y: ByteArray, width: Int, height: Int, step: Int = 4): Double {
     return squares / n - mean * mean
 }
 
+/** [sharpness] of the middle half of the picture in each direction, where the object stands. */
+fun centerSharpness(y: ByteArray, width: Int, height: Int): Double {
+    val w = width / 2; val h = height / 2
+    if (w < 3 || h < 3 || y.size < width * height) return 0.0
+    val middle = ByteArray(w * h)
+    for (row in 0 until h) y.copyInto(middle, row * w, (row + height / 4) * width + width / 4, (row + height / 4) * width + width / 4 + w)
+    return sharpness(middle, w, h)
+}
+
+/** A color picture to aim by: ARGB pixels, row by row. */
+class Preview(val pixels: IntArray, val width: Int, val height: Int)
+
+/**
+ * The viewfinder: the camera's picture made smaller (the longer side of the camera's picture at most [maxLong]) and
+ * turned a quarter turn for a phone held upright. [y] is the packed brightness, [u] and [v] the packed quarter-size color
+ * planes. Full-range BT.601, as JPEG uses, in 16-bit fixed point.
+ */
+fun previewArgb(y: ByteArray, u: ByteArray, v: ByteArray, width: Int, height: Int, maxLong: Int = 640): Preview {
+    val step = maxOf(1, (width + maxLong - 1) / maxLong)
+    val w = height / step; val h = width / step
+    val pixels = IntArray(w * h)
+    val chromaWidth = width / 2; val chromaHeight = height / 2
+    for (row in 0 until h) {
+        val x = row * step
+        val cx = min(x / 2, chromaWidth - 1)
+        for (col in 0 until w) {
+            val line = height - 1 - col * step
+            val c = min(line / 2, chromaHeight - 1) * chromaWidth + cx
+            val l = ((y[line * width + x].toInt() and 255) shl 16) + 32768
+            val cb = (u[c].toInt() and 255) - 128; val cr = (v[c].toInt() and 255) - 128
+            val r = ((l + 91881 * cr) shr 16).coerceIn(0, 255)
+            val g = ((l - 22554 * cb - 46802 * cr) shr 16).coerceIn(0, 255)
+            val b = ((l + 116130 * cb) shr 16).coerceIn(0, 255)
+            pixels[row * w + col] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+    }
+    return Preview(pixels, w, h)
+}
+
 /** A plane of an image with rows and pixels spaced as Android gives them, copied out tightly packed. */
 fun packPlane(source: ByteBuffer, width: Int, height: Int, rowStride: Int, pixelStride: Int, bytesPerPixel: Int = 1): ByteArray {
     val out = ByteArray(width * height * bytesPerPixel)

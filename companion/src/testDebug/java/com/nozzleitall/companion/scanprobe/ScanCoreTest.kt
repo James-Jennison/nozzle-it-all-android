@@ -113,4 +113,51 @@ class ScanCoreTest {
         for (bad in listOf("", "192.168.1.20", ":8765", "host:0", "host:70000", "host:x", "a b:1", "http://host:1", "fe80::1:5", "user@host:1"))
             assertNull(bad, parseHostPort(bad))
     }
+
+    private fun onePixel(y: Int, u: Int, v: Int) = previewArgb(ByteArray(4) { y.toByte() }, byteArrayOf(u.toByte()), byteArrayOf(v.toByte()), 2, 2).pixels[0]
+
+    private fun assertColor(r: Int, g: Int, b: Int, pixel: Int) {
+        assertEquals(255, pixel ushr 24)
+        assertEquals(r.toDouble(), ((pixel shr 16) and 255).toDouble(), 2.0)
+        assertEquals(g.toDouble(), ((pixel shr 8) and 255).toDouble(), 2.0)
+        assertEquals(b.toDouble(), (pixel and 255).toDouble(), 2.0)
+    }
+
+    @Test fun theViewfinderIsInColor() {
+        assertColor(128, 128, 128, onePixel(128, 128, 128))
+        assertColor(255, 255, 255, onePixel(255, 128, 128))
+        assertColor(0, 0, 0, onePixel(0, 128, 128))
+        // Full-range BT.601 values of pure red, green and blue.
+        assertColor(255, 0, 0, onePixel(76, 85, 255))
+        assertColor(0, 255, 0, onePixel(150, 44, 21))
+        assertColor(0, 0, 255, onePixel(29, 255, 107))
+    }
+
+    @Test fun theViewfinderIsTurnedAQuarterAndMadeSmaller() {
+        // 4 wide, 2 high: brightness numbers the pixels.
+        val gray = ByteArray(2) { 128.toByte() }
+        val turned = previewArgb(byteArrayOf(10, 20, 30, 40, 50, 60, 70, 80), gray, gray, 4, 2)
+        assertEquals(2, turned.width); assertEquals(4, turned.height)
+        assertEquals(listOf(50, 10, 60, 20, 70, 30, 80, 40), turned.pixels.map { it and 255 })
+        // Red on the left half of the camera's picture is at the top once upright.
+        val half = previewArgb(ByteArray(8) { 76 }, byteArrayOf(85, 128.toByte()), byteArrayOf(255.toByte(), 128.toByte()), 4, 2)
+        assertColor(255, 0, 0, half.pixels[0])
+        assertColor(76, 76, 76, half.pixels[half.pixels.size - 1])
+        val big = previewArgb(ByteArray(1920 * 1080), ByteArray(960 * 540), ByteArray(960 * 540), 1920, 1080)
+        assertEquals(360, big.width); assertEquals(640, big.height)
+        val small = previewArgb(ByteArray(640 * 480), ByteArray(320 * 240), ByteArray(320 * 240), 640, 480)
+        assertEquals(480, small.width); assertEquals(640, small.height)
+    }
+
+    @Test fun centerSharpnessIgnoresTheBorder() {
+        val size = 64
+        // Irregular detail: a regular checkerboard looks the same at every point sampled (every fourth pixel).
+        fun checker(x: Int, y: Int) = (x * 37 + y * 91 + x * y * 13) % 201
+        val border = ByteArray(size * size) { val x = it % size; val y = it / size; (if (x in 16 until 48 && y in 16 until 48) 100 else checker(x, y)).toByte() }
+        assertEquals(0.0, centerSharpness(border, size, size), 1e-9)
+        assertTrue(sharpness(border, size, size, step = 3) > 1000)
+        val middle = ByteArray(size * size) { val x = it % size; val y = it / size; (if (x in 16 until 48 && y in 16 until 48) checker(x, y) else 100).toByte() }
+        assertTrue(centerSharpness(middle, size, size) > 1000)
+        assertEquals(0.0, centerSharpness(ByteArray(4), 64, 64), 1e-9)
+    }
 }

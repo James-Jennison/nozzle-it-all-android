@@ -186,6 +186,7 @@ class Stats:
         self.tracking = {}
         self.drifts = []
         self.phone_end = None
+        self.discarded = 0
 
     def add(self, header, jpeg_len, depth_len, conf_len, header_len, arrival_ns):
         self.arrivals.append(arrival_ns)
@@ -217,7 +218,7 @@ class Stats:
 
         sizes = self.jpeg_sizes
         return {
-            "frames": n, "depthFrames": self.depth_frames, "seconds": seconds,
+            "frames": n, "discarded": self.discarded, "kept": n - self.discarded, "depthFrames": self.depth_frames, "seconds": seconds,
             "fps": (n - 1) / seconds if seconds > 0 else 0.0,
             "bytes": dict(self.bytes), "mbitPerSecond": mbit,
             "jpegBytes": {"min": min(sizes), "median": statistics.median(sizes), "max": max(sizes)} if sizes else None,
@@ -245,6 +246,8 @@ class Session:
         self.intrinsics = open(os.path.join(self.folder, "intrinsics.jsonl"), "w")
         self.events = open(os.path.join(self.folder, "events.jsonl"), "w")
         self.index = 0
+        self.kept = {}  # the phone's sequence number -> file name, while the frame is in frames/
+        self.dirty = True
 
     def keyframe(self, message, arrival_ns):
         header, jpeg, depth, conf, header_len = parse_keyframe(message)
@@ -264,6 +267,39 @@ class Session:
         self.poses.flush()
         self.intrinsics.flush()
         self.stats.add(header, len(jpeg), len(depth), len(conf), header_len, arrival_ns)
+        self.dirty = True
+        seq = header.get("seq")
+        if not isinstance(seq, int):
+            return None
+        self.kept[seq] = name
+        return self.answer("ack", seq=seq)
+
+    def answer(self, kind, **more):
+        return json.dumps(dict(more, type=kind, stored=self.index, discarded=self.stats.discarded))
+
+    def discard(self, seq):
+        """Moves a frame the phone took back out of frames/; nothing is deleted."""
+        name = self.kept.pop(seq, None) if isinstance(seq, int) else None
+        if name is None:
+            print("discard of an unknown or already discarded frame: %r" % (seq,), flush=True)
+            return
+        os.makedirs(os.path.join(self.folder, "discarded"), exist_ok=True)
+        for folder, suffix in (("frames", ".jpg"), ("depth", ".depth16"), ("depth", ".conf8")):
+            source = os.path.join(self.folder, folder, name + suffix)
+            if os.path.exists(source):
+                os.replace(source, os.path.join(self.folder, "discarded", name + suffix))
+        self.stats.discarded += 1
+        self.dirty = True
+
+    def write_summary(self):
+        """Whole or as it was, so that a killed receiver leaves a readable one."""
+        summary = self.stats.summary()
+        path = os.path.join(self.folder, "summary.json")
+        with open(path + ".tmp", "w") as f:
+            json.dump(summary, f, indent=2)
+        os.replace(path + ".tmp", path)
+        self.dirty = False
+        return summary
 
     def event(self, text, arrival_ns):
         data = json.loads(text)
@@ -272,7 +308,13 @@ class Session:
         self.events.write(json.dumps(dict(data, arrivalNs=arrival_ns)) + "\n")
         self.events.flush()
         kind = data.get("type")
-        if kind == "drift":
+        self.dirty = True
+        if kind == "discard":
+            self.discard(data.get("seq"))
+        elif kind == "finish":
+            self.write_summary()
+            return self.answer("finished")
+        elif kind == "drift":
             self.stats.drifts.append({k: v for k, v in data.items() if k != "type"})
             print("loop closure: position %.1f mm, rotation %.2f deg, path %.2f m" %
                   (data.get("positionMm", 0), data.get("rotationDeg", 0), data.get("pathMm", 0) / 1000), flush=True)
@@ -281,11 +323,10 @@ class Session:
         elif kind == "hello":
             print("phone %s, configuration %s, depth %s" %
                   (data.get("phone"), (data.get("config") or {}).get("id"), data.get("depth")), flush=True)
+        return None
 
     def close(self):
-        summary = self.stats.summary()
-        with open(os.path.join(self.folder, "summary.json"), "w") as f:
-            json.dump(summary, f, indent=2)
+        summary = self.write_summary()
         for f in (self.poses, self.intrinsics, self.events):
             f.close()
         return summary
@@ -311,6 +352,8 @@ async def serve_client(reader, writer, root, finished=None):
         while True:
             await asyncio.sleep(1)
             print(live_line(session.stats), flush=True)
+            if session.dirty:
+                session.write_summary()
 
     try:
         await handshake(reader, writer)
@@ -320,9 +363,12 @@ async def serve_client(reader, writer, root, finished=None):
         async for opcode, payload in messages(reader, writer):
             arrival = time.monotonic_ns()
             if opcode == BINARY:
-                session.keyframe(payload, arrival)
+                answer = session.keyframe(payload, arrival)
             else:
-                session.event(payload.decode("utf-8"), arrival)
+                answer = session.event(payload.decode("utf-8"), arrival)
+            if answer:
+                writer.write(frame(TEXT, answer.encode()))
+                await writer.drain()
     except (ProtocolError, ValueError, zlib.error, asyncio.TimeoutError, asyncio.LimitOverrunError) as e:
         print("dropped %s: %s" % (peer, e), flush=True)
     except (asyncio.IncompleteReadError, ConnectionError):
@@ -384,6 +430,11 @@ async def self_test():
         def send(opcode, payload, fin=True):
             writer.write(frame(opcode, payload, masked=True, fin=fin))
 
+        async def reply():
+            _, opcode, payload = await asyncio.wait_for(read_frame(reader, need_mask=False), 5)
+            check("a text reply", opcode == TEXT)
+            return json.loads(payload)
+
         send(TEXT, json.dumps({"type": "hello", "phone": "fake", "config": {"id": "c"}, "depth": True}).encode())
         jpegs = [b"\xff\xd8" + bytes([i]) * n + b"\xff\xd9" for i, n in enumerate((10, 300, 70000))]
         depth, conf = struct.pack("<4H", 100, 200, 300, 400), bytes([1, 2, 3, 4])
@@ -396,13 +447,15 @@ async def self_test():
             else:
                 send(BINARY, message)
             await writer.drain()
+            if i == 2:
+                _, opcode, payload = await read_frame(reader, need_mask=False)
+                check("ping answered inside a fragmented message", opcode == PONG and payload == b"hi")
+            check("ack for frame %d" % i, await reply() == {"type": "ack", "seq": i, "stored": i + 1, "discarded": 0})
             await asyncio.sleep(0.05)
         send(TEXT, json.dumps({"type": "drift", "positionMm": 4.5, "rotationDeg": 1.0, "pathMm": 900.0}).encode())
         send(TEXT, json.dumps({"type": "end", "sent": 3, "dropped": 0}).encode())
         send(CLOSE, struct.pack(">H", 1000))
         await writer.drain()
-        _, opcode, payload = await read_frame(reader, need_mask=False)
-        check("ping answered inside a fragmented message", opcode == PONG and payload == b"hi")
         _, opcode, _ = await read_frame(reader, need_mask=False)
         check("close answered", opcode == CLOSE)
         for _ in range(100):
@@ -425,6 +478,55 @@ async def self_test():
         check("summary.json", saved["frames"] == 3 and saved["depthFrames"] == 1 and saved["drift"][0]["positionMm"] == 4.5
               and saved["phoneCounts"] == {"sent": 3, "dropped": 0} and saved["jpegBytes"]["max"] == 70004
               and saved == json.loads(json.dumps(summary)))
+
+    with tempfile.TemporaryDirectory() as root:
+        done = []
+        server = await asyncio.start_server(lambda r, w: serve_client(r, w, root, done), "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(b"GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                     b"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+        await reader.readuntil(b"\r\n\r\n")
+
+        async def answer_to(opcode, payload):
+            writer.write(frame(opcode, payload, masked=True))
+            await writer.drain()
+            _, got, data = await asyncio.wait_for(read_frame(reader, need_mask=False), 5)
+            check("a text reply", got == TEXT)
+            return json.loads(data)
+
+        # A turntable frame has no pose when the camera was not tracking; make_keyframe's header has none either.
+        plane = struct.pack("<H", 7)
+        for i in (0, 1):
+            ack = await answer_to(BINARY, make_keyframe(i, b"jpeg%d" % i, plane if i == 0 else b"", b"", i))
+            check("pose-less keyframe %d stored" % i, ack == {"type": "ack", "seq": i, "stored": i + 1, "discarded": 0})
+        for seq in (0, 0, 99, "x", None):
+            writer.write(frame(TEXT, json.dumps({"type": "discard", "seq": seq}).encode(), masked=True))
+        finished = await answer_to(TEXT, json.dumps({"type": "finish"}).encode())
+        check("finish answered, bad discards survived", finished == {"type": "finished", "stored": 2, "discarded": 1})
+        folder = os.path.join(root, os.listdir(root)[0])
+
+        def have(*parts):
+            return os.path.exists(os.path.join(folder, *parts))
+
+        check("discard moves the frame and its depth", have("discarded", "00000.jpg") and have("discarded", "00000.depth16")
+              and not have("frames", "00000.jpg") and not have("depth", "00000.depth16") and have("frames", "00001.jpg"))
+        with open(os.path.join(folder, "summary.json")) as f:
+            saved = json.load(f)
+        check("summary.json while still connected", not done and saved["frames"] == 2 and saved["discarded"] == 1 and saved["kept"] == 1)
+        ack = await answer_to(BINARY, make_keyframe(2, b"again", b"", b"", 2))
+        check("capture goes on after finish", ack == {"type": "ack", "seq": 2, "stored": 3, "discarded": 1})
+        # The connection drops without a close.
+        writer.close()
+        for _ in range(200):
+            if done:
+                break
+            await asyncio.sleep(0.02)
+        server.close()
+        await server.wait_closed()
+        with open(os.path.join(folder, "summary.json")) as f:
+            saved = json.load(f)
+        check("summary written when the client drops", done and saved["frames"] == 3 and saved["kept"] == 2)
 
     for bad in (b"junk", MAGIC + struct.pack(">I", 50) + b"{}", make_keyframe(0, b"a", b"", b"", 0) + b"x"):
         try:
